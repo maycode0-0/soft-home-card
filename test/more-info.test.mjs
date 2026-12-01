@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createMock} from '../demo/mock.js';
-import {moreInfoConfig,moreInfoRoute,moreInfoExtraControls,moreInfoExtraCommand,moreInfoHasHistory,moreInfoStateLabel,moreInfoLockKind,moreInfoCapabilities,moreInfoCommand} from '../src/more-info-model.js';
+import {moreInfoConfig,moreInfoRoute,moreInfoExtraControls,moreInfoExtraCommand,moreInfoHasHistory,moreInfoHasNativeControls,moreInfoStateLabel,moreInfoLockKind,moreInfoCapabilities,moreInfoCommand} from '../src/more-info-model.js';
 import {deviceGroups} from '../src/editor-model.js';
 
 function fixture(){
@@ -92,13 +92,33 @@ test('child-lock controls recheck read-only, availability, transition states, PI
   }
 });
 
-test('history, settings, custom native context, excluded and unknown entities keep native details',()=>{
+test('detail and history views route into the card while explicit settings and special HA requests pass through',()=>{
   const {hass}=fixture();
-  for(const detail of [{entityId:'climate.ac',view:'history'},{entityId:'climate.ac',tab:'settings'},{entityId:'climate.ac',data:{special:true}},{entityId:null},{entityId:'alarm_control_panel.home'},{entityId:'climate.missing'}])assert.equal(moreInfoRoute(hass,detail),null);
+  assert.equal(moreInfoRoute(hass,{entityId:'climate.ac',view:'history'}).view,'history');
+  assert.equal(moreInfoRoute(hass,{entityId:'climate.ac',tab:'details'}).view,'details');
+  for(const detail of [{entityId:'climate.ac',tab:'settings'},{entityId:'climate.ac',data:{special:true}},{entityId:null},{entityId:'climate.missing'}])assert.equal(moreInfoRoute(hass,detail),null);
   for(const context of [{fromUrl:true},{parentElement:{}},{large:true},{large:false}])assert.equal(moreInfoRoute(hass,{entityId:'climate.ac',...context}),null);
   for(const options of [{enabled:false},{exclude_domains:['climate']},{exclude_entities:['climate.ac']}])assert.equal(moreInfoRoute(hass,{entityId:'climate.ac'},{},options),null);
+});
+
+test('native controls support additional domains and PIN locks without exposing actions on read-only cards',()=>{
+  const {hass}=fixture();
+  const id='alarm_control_panel.home';
+  hass.states[id]={entity_id:id,state:'disarmed',attributes:{}};
+  const alarm=moreInfoRoute(hass,{entityId:id});
+  assert.equal(alarm.rich,false);
+  assert.equal(moreInfoHasNativeControls(hass,alarm.config),true);
+  assert.equal(moreInfoHasNativeControls(hass,{...alarm.config,read_only:true}),false);
+  hass.states[id].state='unavailable';
+  assert.equal(moreInfoHasNativeControls(hass,alarm.config),false);
   hass.states['lock.front_door'].attributes.code_format='number';
-  assert.equal(moreInfoRoute(hass,{entityId:'lock.front_door'}),null);
+  const lock=moreInfoRoute(hass,{entityId:'lock.front_door'});
+  assert.equal(lock.rich,true);
+  assert.equal(moreInfoHasNativeControls(hass,lock.config),true);
+  assert.equal(moreInfoHasNativeControls(hass,moreInfoConfig(hass,'lock.washer_child_lock').config),false);
+  assert.equal(moreInfoHasHistory('light.wall',{config:{components:['history']}}),true);
+  assert.equal(moreInfoHasHistory('camera.balcony',{config:{components:['history']}}),false);
+  assert.equal(moreInfoHasHistory('sensor.temperature',{config:{components:[]}}),false);
 });
 
 test('source bindings and read-only mode survive, but a different entity is never substituted',()=>{

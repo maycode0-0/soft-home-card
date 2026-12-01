@@ -57,12 +57,18 @@ ha-icon{--mdc-icon-size:20px;display:inline-flex}
 .extra-input input{min-width:0}
 .extra-input span{font-size:11px;white-space:nowrap}
 .detail-error{font-size:12px;line-height:1.6;color:var(--mi-error);padding:12px;border:1px solid var(--mi-error);border-radius:12px;margin:16px 0 0}
-.native-button{display:flex;align-items:center;gap:6px;border:1px solid var(--mi-line);border-radius:12px;padding:8px 12px;background:transparent;color:var(--mi-blue);font-size:12px}
-.native-button:hover{background:var(--mi-inset)}
+.detail-section{margin-top:12px;border-top:1px solid var(--mi-line);min-width:0}
+.detail-section summary{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:13px;color:var(--mi-text)}
+.detail-section summary:focus-visible,.native-history:focus-visible{outline:2px solid var(--mi-blue);outline-offset:2px}
+.detail-section[open] summary ha-icon{transform:rotate(180deg)}
+.entity-controls-host>*{display:block;min-width:0}
+.entity-attributes dl{margin:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px 12px;font-size:12px}
+.entity-attributes dt{color:var(--mi-muted);overflow-wrap:anywhere}
+.entity-attributes dd{margin:0;text-align:right;overflow-wrap:anywhere}
 .native-history{min-width:0;margin-top:14px;padding-top:6px;border-top:1px solid var(--mi-line)}
 .native-history>ha-more-info-history-and-logbook,.native-history>ha-more-info-history,.native-history>ha-more-info-logbook{display:block;min-width:0}
 .native-history>ha-more-info-logbook{margin-top:20px}
-.history-message{font-size:12px;line-height:1.8;color:var(--mi-muted);margin:8px 0 10px}
+.component-message{font-size:12px;line-height:1.8;color:var(--mi-muted);margin:8px 0 10px}
 [hidden]{display:none!important}
 @media(max-width:500px){
   dialog{--gutter:16px;width:calc(100vw - 20px);max-height:calc(100dvh - 24px);border-radius:24px}
@@ -169,13 +175,6 @@ ha-card{border:0!important;border-radius:0!important;padding:0!important;backgro
 .media-transport button:is([data-command=media_play],[data-command=media_pause]){background:var(--soft-blue);color:var(--soft-bg);border-color:var(--soft-blue)}
 .media-transport button:is([data-command=media_play],[data-command=media_pause]):hover:not(:disabled){background:color-mix(in srgb,var(--soft-blue),var(--soft-text) 14%)}
 .media-transport ha-icon{--mdc-icon-size:23px}
-.entity-attributes{margin-top:12px;border-top:1px solid var(--soft-line)}
-.entity-attributes summary{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:12px;color:var(--soft-muted)}
-.entity-attributes summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.entity-attributes[open] summary ha-icon{transform:rotate(180deg)}
-.entity-attributes dl{margin:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px 12px;font-size:12px}
-.entity-attributes dt{color:var(--soft-muted);overflow-wrap:anywhere}
-.entity-attributes dd{margin:0;text-align:right;overflow-wrap:anywhere}
 
 @container(max-width:430px){
   .climate-options{grid-template-columns:repeat(2,minmax(0,1fr))}

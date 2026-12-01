@@ -22,7 +22,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: npm run check
-      - run: git diff --exit-code -- dist/soft-home-card.js dist/soft-home-more-info.js
+      - run: git diff --exit-code -- dist/soft-home-card.js dist/soft-home-more-info.js dist/soft-home-more-info-loader.js
       - run: npm test
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser

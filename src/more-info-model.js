@@ -1,12 +1,25 @@
-import {DOMAIN, validateConfig, available, feature, hasService, number, clamp, formattedState, capabilities, commandFor} from './model.js';
+import {DOMAIN, validateConfig, available, actionAvailable, feature, hasService, number, clamp, formattedState, capabilities, commandFor} from './model.js';
 import {detectDeviceBindings} from './device-fields.js';
 import {detectWasherBindings} from './washer-fields.js';
 
-export const MORE_INFO_DOMAINS = new Set(['climate','light','cover','water_heater','vacuum','lock','camera','media_player','fan','switch','input_boolean','number','input_number','select','input_select','button','input_button','sensor','binary_sensor','event']);
 const richDomains = {climate:'air_conditioner',light:'wall_light',cover:'curtain',water_heater:'water_heater',vacuum:'vacuum',lock:'door_lock',camera:'camera'};
+const nativeControlDomains = new Set(['alarm_control_panel','automation','calendar','camera','climate','configurator','conversation','counter','cover','date','datetime','fan','group','humidifier','image','input_datetime','input_text','lawn_mower','light','lock','media_player','person','remote','script','siren','sun','text','time','timer','update','vacuum','valve','water_heater','weather']);
 const registryEntry = (collection,key,value) => Array.isArray(collection) ? collection.find(item=>item[key]===value) : collection?.[value];
+export const moreInfoIsText = entityId => ['text','input_text'].includes(DOMAIN(entityId));
 
-export const moreInfoHasHistory = entityId => ['sensor','binary_sensor','event'].includes(DOMAIN(entityId));
+export function moreInfoHasHistory(entityId,hass){
+  const domain=DOMAIN(entityId);
+  if(['camera','configurator'].includes(domain))return false;
+  const components=hass?.config?.components;
+  return components?components.includes('history')||components.includes('logbook'):['sensor','binary_sensor','event'].includes(domain);
+}
+
+export function moreInfoHasNativeControls(hass,config){
+  const state=hass?.states?.[config.entity];
+  if(config.read_only||hass?.connected===false||!actionAvailable(state))return false;
+  if(config.lock_kind==='child'&&!state.attributes?.code_format)return false;
+  return nativeControlDomains.has(DOMAIN(config.entity))||!!state.attributes?.custom_ui_more_info;
+}
 export function moreInfoLockKind(hass,entityId,source={}){
   const domain=DOMAIN(entityId);
   if(!['lock','switch','input_boolean','sensor','binary_sensor'].includes(domain))return null;
@@ -37,6 +50,7 @@ export function moreInfoCommand(hass,config,id,input){
 export function moreInfoStateLabel(hass,entityId,config={}){
   if(hass?.connected===false)return '连接已断开';
   const state=hass?.states?.[entityId];
+  if(moreInfoIsText(entityId)&&state?.attributes?.mode==='password'&&available(state))return '••••••';
   if(moreInfoLockKind(hass,entityId,config)==='child'&&available(state)){
     const labels={locked:'童锁已开启',unlocked:'童锁已关闭',on:'童锁已开启',off:'童锁已关闭','1':'童锁已开启','0':'童锁已关闭',locking:'正在开启童锁',unlocking:'正在关闭童锁',jammed:'童锁异常'};
     if(labels[state.state])return labels[state.state];
@@ -49,7 +63,7 @@ export function moreInfoStateLabel(hass,entityId,config={}){
 
 export function moreInfoConfig(hass,entityId,source={},options={}) {
   const state=hass?.states?.[entityId],domain=DOMAIN(entityId);
-  if(!state||!MORE_INFO_DOMAINS.has(domain)||domain==='lock'&&state.attributes?.code_format)return null;
+  if(!state)return null;
   const entry=registryEntry(hass.entities,'entity_id',entityId);
   const physical=registryEntry(hass.devices,'id',entry?.device_id);
   const a=state.attributes||{},text=`${a.friendly_name||''} ${entry?.name||entry?.original_name||''} ${physical?.name_by_user||physical?.name||''} ${entityId}`;
@@ -85,10 +99,11 @@ export function moreInfoConfig(hass,entityId,source={},options={}) {
 
 export function moreInfoRoute(hass,detail,source,options={}) {
   const view=detail?.view||detail?.tab||'info';
-  if(options.enabled===false||view!=='info'||!detail?.entityId)return null;
+  if(options.enabled===false||!['info','history','details'].includes(view)||!detail?.entityId)return null;
   if(detail.fromUrl||detail.parentElement||detail.large!=null||Object.keys(detail.data||{}).length)return null;
   if(options.exclude_entities?.includes(detail.entityId)||options.exclude_domains?.includes(DOMAIN(detail.entityId)))return null;
-  return moreInfoConfig(hass,detail.entityId,source,options);
+  const entry=moreInfoConfig(hass,detail.entityId,source,options);
+  return entry&&{...entry,view};
 }
 
 export function moreInfoExtraControls(hass,config) {

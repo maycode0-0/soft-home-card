@@ -24,3 +24,4 @@ const dialogParts=['more-info-model.js','more-info-styles.js','more-info.js'].ma
 const dialogOutput='/* Soft Home More Info v'+pkg.version+' | Optional global entity dialogs | No runtime dependencies */\n(() => {\n'+"'use strict';\n"+sharedParts.concat(dialogParts).join('\n')+'\n})();\n';
 fs.writeFileSync(path.join(root,'dist/soft-home-more-info.js'),dialogOutput);
 console.log('Built global more-info add-on, '+(Buffer.byteLength(dialogOutput)/1024).toFixed(1)+' KiB.');
+fs.copyFileSync(path.join(root,'src/more-info-loader.js'),path.join(root,'dist/soft-home-more-info-loader.js'));

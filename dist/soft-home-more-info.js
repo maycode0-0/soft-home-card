@@ -1,4 +1,4 @@
-/* Soft Home More Info v1.3.0 | Optional global entity dialogs | No runtime dependencies */
+/* Soft Home More Info v1.4.0 | Optional global entity dialogs | No runtime dependencies */
 (() => {
 'use strict';
 // Generated from assets/devices. Do not edit by hand.
@@ -1685,11 +1685,24 @@ class SoftHomeCard extends HTMLElement {
 }
 
 
-const MORE_INFO_DOMAINS = new Set(['climate','light','cover','water_heater','vacuum','lock','camera','media_player','fan','switch','input_boolean','number','input_number','select','input_select','button','input_button','sensor','binary_sensor','event']);
 const richDomains = {climate:'air_conditioner',light:'wall_light',cover:'curtain',water_heater:'water_heater',vacuum:'vacuum',lock:'door_lock',camera:'camera'};
+const nativeControlDomains = new Set(['alarm_control_panel','automation','calendar','camera','climate','configurator','conversation','counter','cover','date','datetime','fan','group','humidifier','image','input_datetime','input_text','lawn_mower','light','lock','media_player','person','remote','script','siren','sun','text','time','timer','update','vacuum','valve','water_heater','weather']);
 const registryEntry = (collection,key,value) => Array.isArray(collection) ? collection.find(item=>item[key]===value) : collection?.[value];
+const moreInfoIsText = entityId => ['text','input_text'].includes(DOMAIN(entityId));
 
-const moreInfoHasHistory = entityId => ['sensor','binary_sensor','event'].includes(DOMAIN(entityId));
+function moreInfoHasHistory(entityId,hass){
+  const domain=DOMAIN(entityId);
+  if(['camera','configurator'].includes(domain))return false;
+  const components=hass?.config?.components;
+  return components?components.includes('history')||components.includes('logbook'):['sensor','binary_sensor','event'].includes(domain);
+}
+
+function moreInfoHasNativeControls(hass,config){
+  const state=hass?.states?.[config.entity];
+  if(config.read_only||hass?.connected===false||!actionAvailable(state))return false;
+  if(config.lock_kind==='child'&&!state.attributes?.code_format)return false;
+  return nativeControlDomains.has(DOMAIN(config.entity))||!!state.attributes?.custom_ui_more_info;
+}
 function moreInfoLockKind(hass,entityId,source={}){
   const domain=DOMAIN(entityId);
   if(!['lock','switch','input_boolean','sensor','binary_sensor'].includes(domain))return null;
@@ -1720,6 +1733,7 @@ function moreInfoCommand(hass,config,id,input){
 function moreInfoStateLabel(hass,entityId,config={}){
   if(hass?.connected===false)return '连接已断开';
   const state=hass?.states?.[entityId];
+  if(moreInfoIsText(entityId)&&state?.attributes?.mode==='password'&&available(state))return '••••••';
   if(moreInfoLockKind(hass,entityId,config)==='child'&&available(state)){
     const labels={locked:'童锁已开启',unlocked:'童锁已关闭',on:'童锁已开启',off:'童锁已关闭','1':'童锁已开启','0':'童锁已关闭',locking:'正在开启童锁',unlocking:'正在关闭童锁',jammed:'童锁异常'};
     if(labels[state.state])return labels[state.state];
@@ -1732,7 +1746,7 @@ function moreInfoStateLabel(hass,entityId,config={}){
 
 function moreInfoConfig(hass,entityId,source={},options={}) {
   const state=hass?.states?.[entityId],domain=DOMAIN(entityId);
-  if(!state||!MORE_INFO_DOMAINS.has(domain)||domain==='lock'&&state.attributes?.code_format)return null;
+  if(!state)return null;
   const entry=registryEntry(hass.entities,'entity_id',entityId);
   const physical=registryEntry(hass.devices,'id',entry?.device_id);
   const a=state.attributes||{},text=`${a.friendly_name||''} ${entry?.name||entry?.original_name||''} ${physical?.name_by_user||physical?.name||''} ${entityId}`;
@@ -1768,10 +1782,11 @@ function moreInfoConfig(hass,entityId,source={},options={}) {
 
 function moreInfoRoute(hass,detail,source,options={}) {
   const view=detail?.view||detail?.tab||'info';
-  if(options.enabled===false||view!=='info'||!detail?.entityId)return null;
+  if(options.enabled===false||!['info','history','details'].includes(view)||!detail?.entityId)return null;
   if(detail.fromUrl||detail.parentElement||detail.large!=null||Object.keys(detail.data||{}).length)return null;
   if(options.exclude_entities?.includes(detail.entityId)||options.exclude_domains?.includes(DOMAIN(detail.entityId)))return null;
-  return moreInfoConfig(hass,detail.entityId,source,options);
+  const entry=moreInfoConfig(hass,detail.entityId,source,options);
+  return entry&&{...entry,view};
 }
 
 function moreInfoExtraControls(hass,config) {
@@ -1874,12 +1889,18 @@ ha-icon{--mdc-icon-size:20px;display:inline-flex}
 .extra-input input{min-width:0}
 .extra-input span{font-size:11px;white-space:nowrap}
 .detail-error{font-size:12px;line-height:1.6;color:var(--mi-error);padding:12px;border:1px solid var(--mi-error);border-radius:12px;margin:16px 0 0}
-.native-button{display:flex;align-items:center;gap:6px;border:1px solid var(--mi-line);border-radius:12px;padding:8px 12px;background:transparent;color:var(--mi-blue);font-size:12px}
-.native-button:hover{background:var(--mi-inset)}
+.detail-section{margin-top:12px;border-top:1px solid var(--mi-line);min-width:0}
+.detail-section summary{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:13px;color:var(--mi-text)}
+.detail-section summary:focus-visible,.native-history:focus-visible{outline:2px solid var(--mi-blue);outline-offset:2px}
+.detail-section[open] summary ha-icon{transform:rotate(180deg)}
+.entity-controls-host>*{display:block;min-width:0}
+.entity-attributes dl{margin:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px 12px;font-size:12px}
+.entity-attributes dt{color:var(--mi-muted);overflow-wrap:anywhere}
+.entity-attributes dd{margin:0;text-align:right;overflow-wrap:anywhere}
 .native-history{min-width:0;margin-top:14px;padding-top:6px;border-top:1px solid var(--mi-line)}
 .native-history>ha-more-info-history-and-logbook,.native-history>ha-more-info-history,.native-history>ha-more-info-logbook{display:block;min-width:0}
 .native-history>ha-more-info-logbook{margin-top:20px}
-.history-message{font-size:12px;line-height:1.8;color:var(--mi-muted);margin:8px 0 10px}
+.component-message{font-size:12px;line-height:1.8;color:var(--mi-muted);margin:8px 0 10px}
 [hidden]{display:none!important}
 @media(max-width:500px){
   dialog{--gutter:16px;width:calc(100vw - 20px);max-height:calc(100dvh - 24px);border-radius:24px}
@@ -1986,13 +2007,6 @@ ha-card{border:0!important;border-radius:0!important;padding:0!important;backgro
 .media-transport button:is([data-command=media_play],[data-command=media_pause]){background:var(--soft-blue);color:var(--soft-bg);border-color:var(--soft-blue)}
 .media-transport button:is([data-command=media_play],[data-command=media_pause]):hover:not(:disabled){background:color-mix(in srgb,var(--soft-blue),var(--soft-text) 14%)}
 .media-transport ha-icon{--mdc-icon-size:23px}
-.entity-attributes{margin-top:12px;border-top:1px solid var(--soft-line)}
-.entity-attributes summary{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:12px;color:var(--soft-muted)}
-.entity-attributes summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.entity-attributes[open] summary ha-icon{transform:rotate(180deg)}
-.entity-attributes dl{margin:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px 12px;font-size:12px}
-.entity-attributes dt{color:var(--soft-muted);overflow-wrap:anywhere}
-.entity-attributes dd{margin:0;text-align:right;overflow-wrap:anywhere}
 
 @container(max-width:430px){
   .climate-options{grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -2009,8 +2023,11 @@ ha-card{border:0!important;border-radius:0!important;padding:0!important;backgro
 `;
 
 
-const nativeMoreInfoEvents=new WeakSet();
 const addonKey=Symbol.for('soft-home-more-info');
+const combinedHistory='ha-more-info-history-and-logbook';
+const separateHistory=['ha-more-info-history','ha-more-info-logbook'];
+const nativeControls='more-info-content';
+const nativeStateControl='state-card-content';
 const playbackIcons={media_previous_track:'skip-previous',media_play:'play',media_pause:'pause',media_next_track:'skip-next',media_stop:'stop'};
 
 class SoftHomeEntityPanel extends SoftHomeCard {
@@ -2023,8 +2040,11 @@ class SoftHomeEntityPanel extends SoftHomeCard {
   _execute(key,makeCommand){
     return super._execute(key,this._config?.lock_kind==='child'?()=>moreInfoCommand(this._hass,this._config,key):makeCommand);
   }
-  _info(entity=this._config.entity){
-    this.dispatchEvent(new CustomEvent('soft-home-native-info',{detail:{entityId:entity},bubbles:true,composed:true}));
+  _click(event){
+    if(!this._live&&customElements.get('ha-camera-stream')&&event.target.closest('button[data-live]')){
+      this.dispatchEvent(new Event('soft-home-camera-preview',{bubbles:true,composed:true}));
+    }
+    super._click(event);
   }
   _render(){
     if(!this._config||!this._hass||this._interaction)return;
@@ -2040,13 +2060,13 @@ class SoftHomeEntityPanel extends SoftHomeCard {
     this.toggleAttribute('dark',dark);
     const key=JSON.stringify([state,v,dark,[...this._busy],this._error]);
     if(key===this._lastRender)return;this._lastRender=key;
-    const active=this.shadowRoot.activeElement,attributesOpen=this.shadowRoot.querySelector('details')?.open;
+    const active=this.shadowRoot.activeElement;
     const childLock=c.lock_kind==='child',caps=childLock?moreInfoCapabilities(hass,c):v.caps;
     const domain=DOMAIN(c.entity),media=domain==='media_player',history=moreInfoHasHistory(c.entity);
     const toggle=!childLock&&['switch','input_boolean'].includes(domain);
     const primaryControl={number:'number',input_number:'number',select:'option',input_select:'option',media_player:'volume',fan:'percentage',cover:'position'}[domain];
     const hasPrimaryControl=caps.controls.some(control=>control.id===primaryControl);
-    const numeric=!childLock&&!media&&v.primary.number!==null&&!hasPrimaryControl;
+    const numeric=!childLock&&!media&&!moreInfoIsText(c.entity)&&v.primary.number!==null&&!hasPrimaryControl;
     const showReadout=!hasPrimaryControl||!['number','option'].includes(primaryControl);
     const status=moreInfoStateLabel(hass,c.entity,c);
     const value=numeric?v.primary.text:status;
@@ -2056,9 +2076,6 @@ class SoftHomeEntityPanel extends SoftHomeCard {
       ({event:'history',sensor:'chart-line',binary_sensor:'pulse',media_player:'music-note',switch:'power',input_boolean:'power',fan:'fan',cover:'curtains',button:'gesture-tap-button',input_button:'gesture-tap-button'}[domain]||'tune-variant'));
     const controls=caps.controls.map(control=>this._control(control)).join('');
     const power=toggle&&caps.power?`<button class="detail-toggle" data-command="power" ${this._busy.has('power')?'disabled':''}>${v.off?'开启设备':'关闭设备'}</button>`:'';
-    const attributes=Object.entries(state?.attributes||{}).filter(([name])=>!['friendly_name','entity_picture','icon'].includes(name)&&!/token|password|secret|auth/i.test(name)).slice(0,32);
-    const attrName=name=>{try{return hass.formatEntityAttributeName?.(state,name)||name;}catch{return name;}};
-    const attrValue=(name,value)=>{try{return hass.formatEntityAttributeValue?.(state,name)||(typeof value==='object'?JSON.stringify(value):String(value??'—'));}catch{return String(value??'—');}};
     this.shadowRoot.innerHTML=`<style>${CARD_CSS}${MORE_INFO_PANEL_CSS}</style><ha-card>
       <section class="generic-detail ${childLock?'child-lock-detail':''}" ${childLock?'data-lock-kind="child"':''}>
         ${showReadout?`<div class="detail-readout"><span class="detail-symbol ${childLock&&status==='童锁已开启'?'enabled':''}"><ha-icon icon="mdi:${symbol}" aria-hidden="true"></ha-icon></span>
@@ -2069,11 +2086,8 @@ class SoftHomeEntityPanel extends SoftHomeCard {
         ${media&&!hasPrimaryControl&&v.primary.number!==null?`<p class="summary">${E(v.primary.label+' '+v.primary.text+' '+v.primary.unit)}</p>`:''}</div></div>`:''}
         ${c.read_only?'<p class="summary" role="status">只读模式</p>':''}
         ${controls||power?`<div class="controls">${controls}${power}</div>`:''}</section>
-      <slot name="more-info-history"></slot>
-      ${attributes.length?`<details class="entity-attributes" ${attributesOpen?'open':''}><summary><span>状态属性</span><ha-icon icon="mdi:chevron-down" aria-hidden="true"></ha-icon></summary><dl>${attributes.map(([name,value])=>`<dt>${E(attrName(name))}</dt><dd>${E(attrValue(name,value))}</dd>`).join('')}</dl></details>`:''}
       ${this._busy.size?'<p class="busy" role="status">正在发送操作…</p>':''}${this._error?`<p class="error" role="alert">${E(this._error)}</p>`:''}</ha-card>`;
-    const focus=active?.matches('summary')?this.shadowRoot.querySelector('summary'):
-      [...this.shadowRoot.querySelectorAll('[data-control],[data-command]')].find(el=>el.dataset.control&&el.dataset.control===active?.dataset.control||el.dataset.command&&el.dataset.command===active?.dataset.command);
+    const focus=[...this.shadowRoot.querySelectorAll('[data-control],[data-command]')].find(el=>el.dataset.control&&el.dataset.control===active?.dataset.control||el.dataset.command&&el.dataset.command===active?.dataset.command);
     focus?.focus({preventScroll:true});
   }
 }
@@ -2082,24 +2096,42 @@ if(!customElements.get('soft-home-entity-panel'))customElements.define('soft-hom
 class SoftHomeMoreInfoDialog extends HTMLElement {
   constructor(){
     super();this.attachShadow({mode:'open'});this._pending=new Set();
-    this.shadowRoot.innerHTML=`<style>${MORE_INFO_CSS}</style><dialog aria-labelledby="soft-detail-title"><header class="dialog-header"><div class="heading"><div class="heading-meta" hidden><p class="eyebrow"></p><span class="dialog-battery" hidden><ha-icon icon="mdi:battery-outline" aria-hidden="true"></ha-icon>电池电量 <strong></strong></span></div><div class="title-row"><h2 id="soft-detail-title" tabindex="-1" autofocus></h2><span class="status-pill" hidden></span></div></div><button class="icon-button power" aria-label="电源" hidden><ha-icon icon="mdi:power" aria-hidden="true"></ha-icon></button>
-      <button type="button" class="icon-button native-details" aria-label="原生详情" title="原生详情"><ha-icon icon="mdi:cog-outline" aria-hidden="true"></ha-icon></button>
-      <button class="icon-button close" aria-label="关闭设备详情">×</button></header><div class="content"><div class="panel-host"></div><p class="detail-error" role="alert" hidden></p></div></dialog>`;
+    this.shadowRoot.innerHTML=`<style>${MORE_INFO_CSS}</style><dialog aria-labelledby="soft-detail-title"><header class="dialog-header"><button class="icon-button back" aria-label="返回上一项详情" hidden><ha-icon icon="mdi:arrow-left" aria-hidden="true"></ha-icon></button><div class="heading"><div class="heading-meta" hidden><p class="eyebrow"></p><span class="dialog-battery" hidden><ha-icon icon="mdi:battery-outline" aria-hidden="true"></ha-icon>电池电量 <strong></strong></span></div><div class="title-row"><h2 id="soft-detail-title" tabindex="-1" autofocus></h2><span class="status-pill" hidden></span></div></div><button class="icon-button power" aria-label="电源" hidden><ha-icon icon="mdi:power" aria-hidden="true"></ha-icon></button>
+      <button class="icon-button close" aria-label="关闭设备详情">×</button></header><div class="content"><div class="panel-host"></div><p class="detail-error" role="alert" hidden></p>
+      <details class="detail-section extra-entity-controls" hidden><summary>更多设备控制<ha-icon icon="mdi:chevron-down" aria-hidden="true"></ha-icon></summary><div class="entity-controls-host"></div></details>
+      <section class="native-history" tabindex="-1" aria-label="历史与活动" hidden></section>
+      <details class="detail-section entity-attributes"><summary>状态属性<ha-icon icon="mdi:chevron-down" aria-hidden="true"></ha-icon></summary><dl></dl></details></div></dialog>`;
     this._dialog=this.shadowRoot.querySelector('dialog');
-    this._historyHost=document.createElement('section');this._historyHost.className='native-history';this._historyHost.hidden=true;this._historyHost.setAttribute('aria-label','历史与活动');
+    this._historyHost=this.shadowRoot.querySelector('.native-history');
+    this._nativeSection=this.shadowRoot.querySelector('.extra-entity-controls');
+    this._nativeHost=this.shadowRoot.querySelector('.entity-controls-host');
+    this._attributes=this.shadowRoot.querySelector('.entity-attributes');
     this._extras=document.createElement('div');this._extras.className='extras';
-    this._historyHost.addEventListener('click',event=>{if(event.target.closest('[data-native-history]')&&this._params)this._native(this._params.entityId,'history');});
+    this._nativeSection.addEventListener('toggle',()=>this._refreshNativeControls());
+    this.addEventListener('soft-home-camera-preview',()=>{
+      this._nativeSection.open=false;this._refreshNativeControls();
+    });
+    for(const name of [combinedHistory,...separateHistory,nativeControls,nativeStateControl]){
+      customElements.whenDefined(name).then(()=>{this._refreshHistory();this._refreshNativeControls();});
+    }
     this.shadowRoot.querySelector('.close').onclick=()=>this.closeDialog();
-    this.shadowRoot.querySelector('.native-details').onclick=()=>this._native(this._params.entityId);
+    this.shadowRoot.querySelector('.back').onclick=()=>{
+      const previous=this._previousDetails.pop();
+      this._showEntity(previous.params,previous.source,previous.controlsOpen);
+      this._attributes.open=previous.attributesOpen;
+      this.shadowRoot.querySelector('.content').scrollTop=previous.scrollTop;
+    };
     this.shadowRoot.querySelector('.power').onclick=async()=>{
       const panel=this._panel,params=this._params;if(!panel||!params)return;
       this.shadowRoot.querySelector('.power').disabled=true;
       await panel._execute('power',()=>commandFor(this._hass,params.config,'power'));
       if(this._params===params)this._refresh();
     };
-    this.addEventListener('soft-home-native-info',event=>{event.stopPropagation();this._native(event.detail.entityId);});
-    // Requests from HA history/logbook that pass the global router need the native modal.
-    this.addEventListener('hass-more-info',()=>this.closeDialog());
+    this.addEventListener('hass-more-info',event=>{
+      if(event.detail?.entityId===null){this.closeDialog();event.stopPropagation();return;}
+      if(this._showRelated(event.detail))event.stopPropagation();
+    });
+    this.addEventListener('close-dialog',event=>{event.stopPropagation();this.closeDialog();});
     this._dialog.addEventListener('cancel',event=>{event.preventDefault();this.closeDialog();});
     this._dialog.addEventListener('close',()=>{if(!this._dialog.open)this._finishClose();});
     this._dialog.addEventListener('click',event=>{
@@ -2117,22 +2149,42 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
   disconnectedCallback(){this.closeDialog();}
   showDialog(params){
     if(!params?.entityId||!params.config)return;
-    this._cancelHistoryWait?.();this._historyComponents=[];
+    this._previousDetails=[];
+    this._showEntity(params,params.config);
+  }
+  _showEntity(params,source,controlsOpen){
+    this._sourceConfig=source;
+    clearTimeout(this._componentTimer);
+    this._componentsTimedOut=false;
+    this._historyHost.replaceChildren();
+    this._nativeHost.replaceChildren();
+    this._historyComponents=[];this._nativeComponent=null;this._nativeEntry=undefined;
     this._params=params;this._active=true;this._extraKey='';this._error='';this._pending=new Set();this._showError();
     this._dialog.classList.toggle('door-lock-dialog',params.config.device==='door_lock'&&params.rich);
     this._panel=document.createElement('soft-home-entity-panel');this._panel.rich=params.rich;
     this._panel.setConfig(params.config);this._panel.hass=this._hass;
     const panelHost=this.shadowRoot.querySelector('.panel-host');
     panelHost.replaceChildren(this._panel);
-    this._historyHost.slot=params.rich?'':'more-info-history';
     this._extras.slot=params.rich&&params.config.device==='air_conditioner'?'more-info-extras':'';
-    (this._historyHost.slot?this._panel:panelHost).append(this._historyHost);
     (this._extras.slot?this._panel:panelHost).append(this._extras);
-    this._refresh();this._openWhenReady();this._startHistory(params);
+    const {config,entityId,rich,view}=params,hass=this._hass;
+    const pinLock=DOMAIN(entityId)==='lock'&&!!hass?.states?.[entityId]?.attributes?.code_format;
+    this._nativeSection.open=controlsOpen??(view==='info'&&moreInfoHasNativeControls(hass,config)&&
+      (pinLock||!rich&&!buildView(hass,config).caps.controls.length));
+    this._attributes.open=params.view==='details';
+    this.shadowRoot.querySelector('.back').hidden=!this._previousDetails.length;
+    this.shadowRoot.querySelector('.content').scrollTop=0;
+    this._refresh();
+    if(this._dialog.open)this._focusView(view);
+    else this._openWhenReady();
+    this._componentTimer=setTimeout(()=>{
+      this._componentsTimedOut=true;this._refreshHistory();this._refreshNativeControls();
+    },3000);
   }
   _openWhenReady(){
     if(!this.isConnected||!this._active||this._dialog.open)return;
     this._dialog.showModal();
+    this._focusView(this._params.view);
   }
   _refresh(){
     const params=this._params,hass=this._hass;if(!params||!hass)return;
@@ -2160,34 +2212,116 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     power.title=power.getAttribute('aria-label');
     power.disabled=this._panel?._busy.has('power')||false;
     if(this._panel)this._panel.hass=hass;
-    for(const component of this._historyComponents||[])component.hass=hass;
     this._refreshExtras();
+    this._refreshHistory();
+    this._refreshNativeControls();
+    this._refreshAttributes(state);
   }
-  async _startHistory(params){
-    this._historyHost.replaceChildren();
-    this._historyHost.hidden=!moreInfoHasHistory(params.entityId);
-    if(this._historyHost.hidden)return;
-    const attach=()=>{
-      const names=customElements.get('ha-more-info-history-and-logbook')?['ha-more-info-history-and-logbook']:['ha-more-info-history','ha-more-info-logbook'].every(name=>customElements.get(name))?['ha-more-info-history','ha-more-info-logbook']:[];
-      if(!names.length)return false;
-      const components=names.map(name=>{
-        const component=document.createElement(name);component.hass=this._hass;component.entityId=params.entityId;return component;
+  _refreshHistory(){
+    const params=this._params,hass=this._hass;
+    if(!params||!hass)return;
+    const {entityId}=params,host=this._historyHost;
+    host.hidden=!moreInfoHasHistory(entityId,hass);
+    if(host.hidden){
+      host.replaceChildren();this._historyComponents=[];return;
+    }
+    const names=customElements.get(combinedHistory)?[combinedHistory]:separateHistory.filter(name=>customElements.get(name));
+    if(!names.length){
+      this._componentMessage(host,this._componentsTimedOut?'历史与活动暂不可用。':'正在加载历史与活动…');
+      return;
+    }
+    if(names.join()!==this._historyComponents.map(component=>component.localName).join()){
+      this._historyComponents=names.map(name=>{
+        const component=document.createElement(name);
+        Object.assign(component,{hass,entityId});return component;
       });
-      this._historyHost.replaceChildren(...components);this._historyComponents=components;return true;
-    };
-    try{
-      if(attach())return;
-      this._historyHost.innerHTML='<p class="history-message" role="status">正在加载历史与活动…</p>';
-      let cancel;
-      await new Promise(resolve=>{
-        const timer=setTimeout(resolve,3000);
-        cancel=()=>{clearTimeout(timer);resolve();};this._cancelHistoryWait=cancel;
-        customElements.whenDefined('ha-more-info-history-and-logbook').then(cancel);
-      });
-      if(this._cancelHistoryWait===cancel)this._cancelHistoryWait=null;
-      if(this._params!==params||attach())return;
-    }catch{if(this._params!==params)return;}
-    this._historyHost.innerHTML='<p class="history-message" role="status">历史组件暂不可用，请在原生面板查看记录。</p><button class="native-button" data-native-history>查看历史与活动 ↗</button>';
+      host.replaceChildren(...this._historyComponents);
+    }
+    for(const component of this._historyComponents)component.hass=hass;
+  }
+  _componentMessage(host,text){
+    if(host.firstElementChild?.textContent===text)return;
+    const status=document.createElement('p');status.className='component-message';status.setAttribute('role','status');
+    status.textContent=text;host.replaceChildren(status);
+  }
+  _refreshNativeControls(){
+    const params=this._params,hass=this._hass;
+    if(!params||!hass)return;
+    const {config,entityId}=params,host=this._nativeHost;
+    this._nativeSection.hidden=!moreInfoHasNativeControls(hass,config);
+    if(this._nativeSection.hidden||!this._nativeSection.open){
+      host.replaceChildren();this._nativeComponent=null;return;
+    }
+    const tag=moreInfoIsText(entityId)?nativeStateControl:nativeControls;
+    if(!customElements.get(tag)){
+      this._componentMessage(host,this._componentsTimedOut?'更多设备控制暂不可用。':'正在加载更多设备控制…');
+      return;
+    }
+    const props={hass,stateObj:hass.states[entityId]};
+    if(tag===nativeStateControl)props.inDialog=true;
+    else props.entry=this._nativeEntry;
+    if(!this._nativeComponent){
+      if(DOMAIN(entityId)==='camera'&&this._panel._live){
+        this._panel._live=false;this._panel._schedule();
+      }
+      const component=document.createElement(tag);
+      Object.assign(component,props);
+      this._nativeComponent=component;host.replaceChildren(component);
+      if(tag===nativeControls&&this._nativeEntry===undefined){
+        this._nativeEntry=null;this._loadNativeEntry(params);
+      }
+    }else{
+      Object.assign(this._nativeComponent,props);
+    }
+  }
+  async _loadNativeEntry(params){
+    let entry=null;
+    try{entry=await this._hass.callWS?.({type:'config/entity_registry/get',entity_id:params.entityId})||null;}catch{/* Some entities have no registry entry. */}
+    if(this._params!==params)return;
+    this._nativeEntry=entry;
+    if(this._nativeComponent)this._nativeComponent.entry=entry;
+  }
+  _refreshAttributes(state){
+    const hass=this._hass,E=escapeHTML,list=this._attributes.querySelector('dl');
+    const attrs=Object.entries(state?.attributes||{}).filter(([name])=>!['friendly_name','entity_picture','icon'].includes(name)&&!/token|password|secret|auth/i.test(name));
+    const entries=[['实体 ID',this._params.entityId]];
+    if(state){
+      entries.push(['当前状态',moreInfoStateLabel(hass,this._params.entityId,this._params.config)]);
+      for(const [label,time] of [['最后变化',state.last_changed],['最后更新',state.last_updated]])if(time)entries.push([label,formatDeviceTime(time)]);
+    }
+    for(const [name,value] of attrs){
+      let label=name,formatted=typeof value==='object'&&value!==null?JSON.stringify(value):String(value??'—');
+      try{
+        label=hass.formatEntityAttributeName?.(state,name)||label;
+        formatted=hass.formatEntityAttributeValue?.(state,name)||formatted;
+      }catch{/* Use the raw attribute when HA cannot format it. */}
+      entries.push([label,formatted]);
+    }
+    const markup=entries.map(([label,value])=>`<dt>${E(label)}</dt><dd>${E(value)}</dd>`).join('');
+    if(list.innerHTML!==markup)list.innerHTML=markup;
+  }
+  _focusView(view){
+    if(!this._dialog.open)return;
+    if(view==='history'&&!this._historyHost.hidden){this._historyHost.focus();return;}
+    if(view==='details'){this._attributes.open=true;this._attributes.querySelector('summary').focus();return;}
+    this.shadowRoot.querySelector('h2').focus();
+  }
+  _showRelated(detail){
+    if(!this._params)return false;
+    const source={...this._sourceConfig,read_only:this._params.config.read_only};
+    const route=moreInfoRoute(this._hass,detail,source,window.softHomeMoreInfoConfig||{});
+    if(!route)return false;
+    if(detail.entityId===this._params.entityId){
+      if(route.view==='info'&&!this._nativeSection.hidden){
+        this._nativeSection.open=true;
+        this._nativeSection.querySelector('summary').focus();
+      }else this._focusView(route.view);
+      return true;
+    }
+    this._previousDetails.push({params:this._params,source:this._sourceConfig,controlsOpen:this._nativeSection.open,
+      attributesOpen:this._attributes.open,scrollTop:this.shadowRoot.querySelector('.content').scrollTop});
+    this._showEntity({entityId:detail.entityId,...route},source);
+    return true;
   }
   _refreshExtras(){
     if(!this._params||!this._hass)return;
@@ -2209,13 +2343,6 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     finally{pending.delete(id);if(this._params===request){this._refreshExtras();this._showError();}}
   }
   _showError(){const error=this.shadowRoot.querySelector('.detail-error');error.hidden=!this._error;error.textContent=this._error||'';}
-  _native(entityId,view){
-    const root=this.getRootNode().host||document.querySelector('home-assistant');
-    this.closeDialog();
-    if(!root)return;
-    const event=new CustomEvent('hass-more-info',{detail:{entityId,...(view?{view}:{})},bubbles:true,composed:true});
-    nativeMoreInfoEvents.add(event);queueMicrotask(()=>root.dispatchEvent(event));
-  }
   closeDialog(){
     if(this._dialog.open)this._dialog.close();
     this._finishClose();return true;
@@ -2223,7 +2350,11 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
   _finishClose(){
     if(!this._active)return;
     this._active=false;this._params=null;this._panel=null;this._extraKey='';this._error='';
-    this._cancelHistoryWait?.();this._cancelHistoryWait=null;this._historyComponents=[];this._historyHost.replaceChildren();this._historyHost.hidden=true;
+    clearTimeout(this._componentTimer);
+    this._sourceConfig=null;this._previousDetails=[];
+    this._nativeComponent=null;this._nativeEntry=undefined;this._nativeHost.replaceChildren();
+    this._historyComponents=[];this._historyHost.replaceChildren();this._historyHost.hidden=true;
+    this._attributes.querySelector('dl').replaceChildren();
     this.shadowRoot.querySelector('.panel-host').replaceChildren();
     this._extras.replaceChildren();
     this._showError();
@@ -2235,8 +2366,8 @@ if(!customElements.get('soft-home-more-info-dialog'))customElements.define('soft
 if(!window[addonKey]){
   let enabled=false;
   const handle=event=>{
-    if(nativeMoreInfoEvents.has(event))return;
     const path=event.composedPath(),root=path.find(node=>node?.localName==='home-assistant')||document.querySelector('home-assistant');
+    if(path.some(node=>node?.localName==='soft-home-more-info-dialog'))return;
     if(!root?.hass||typeof root.provideHass!=='function'||!root.shadowRoot)return;
     if(event.detail?.entityId===null){root.shadowRoot.querySelector('soft-home-more-info-dialog')?.closeDialog();return;}
     if(typeof globalThis.HTMLDialogElement?.prototype.showModal!=='function')return;

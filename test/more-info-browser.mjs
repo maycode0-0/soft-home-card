@@ -33,6 +33,38 @@ try{
     catch(error){fs.mkdirSync(path.join(root,'test-results'),{recursive:true});await page.screenshot({path:path.join(root,'test-results/more-info-failure.png')});console.error('Browser errors:',errors);throw error;}
   };
 
+  await check('the fixed HACS module entry loads a new revision after an upgrade',async()=>{
+    const loaderPage=await browser.newPage();
+    const entry='/dist/soft-home-more-info-loader.js';
+    const addon='/hacsfiles/soft-home-card/soft-home-more-info.js';
+    let etag='"first"',heads=0;
+    const loaded=[];
+    try{
+      await loaderPage.route('**/test-fixed-entry',route=>route.fulfill({
+        contentType:'text/html',body:`<script type="module" src="${entry}"></script>`,
+      }));
+      await loaderPage.route(`**${addon}*`,route=>{
+        const request=route.request();
+        if(request.method()==='HEAD'){
+          heads++;
+          return route.fulfill(etag?{headers:{ETag:etag,'Cache-Control':'public, max-age=2678400'}}:{status:405});
+        }
+        loaded.push(new URL(request.url()).searchParams.get('revision'));
+        return route.fulfill({path:path.join(root,'dist/soft-home-more-info.js'),contentType:'text/javascript'});
+      });
+      await loaderPage.goto(`http://127.0.0.1:${port}/test-fixed-entry`);
+      await loaderPage.waitForFunction(()=>window.softHomeMoreInfo);
+      etag='"second"';
+      await loaderPage.reload();
+      await loaderPage.waitForFunction(()=>window.softHomeMoreInfo);
+      etag=null;
+      await loaderPage.reload();
+      await loaderPage.waitForFunction(()=>window.softHomeMoreInfo);
+      assert.equal(heads,3);
+      assert.deepEqual(loaded.slice(0,2),['"first"','"second"']);
+      assert.match(loaded[2],/^\d+$/);
+    }finally{await loaderPage.close();}
+  });
   await check('global dashboard entry uses HA show-dialog contract and actual Soft Home climate controls',async()=>{
     await open('climate.ac');
     assert.equal(await dialog.locator('h2').innerText(),'主卧中央空调');
@@ -63,19 +95,61 @@ try{
     assert.match(await dialog.locator('.detail-error').innerText(),/设备连接失败/);
     assert.equal(await page.evaluate(()=>moreInfoDemo.mock.states['climate.ac'].attributes.preset_mode),'eco');
   });
-  await check('native details escape bypasses interception once and closes the custom dialog',async()=>{
-    await dialog.getByRole('button',{name:'原生详情',exact:false}).click();
-    await page.waitForFunction(()=>moreInfoDemo.root.nativeEvents.length===1);
-    assert.equal(await page.evaluate(()=>moreInfoDemo.root.nativeEvents[0].entityId),'climate.ac');
-    await page.waitForFunction(()=>!history.state?.dialog);
-    assert.equal(await dialog.locator('dialog[open]').count(),0);
+  await check('additional HA controls and state attributes stay inside the existing card dialog',async()=>{
+    assert.equal(await dialog.getByRole('button',{name:'原生详情',exact:true}).count(),0);
+    const controls=dialog.locator('.extra-entity-controls');
+    await controls.locator('summary').click();
+    await dialog.getByText('更多设备控制暂不可用。',{exact:true}).waitFor();
+    await page.evaluate(()=>{
+      const {mock}=moreInfoDemo;
+      mock.callWS=async request=>request.type==='config/entity_registry/get'?{entity_id:request.entity_id}:null;
+      mock.notify();
+      customElements.define('more-info-content',class extends HTMLElement{
+        connectedCallback(){
+          if(this.stateObj.entity_id!=='date.camera_playback_date')return;
+          const input=document.createElement('input');
+          input.type='date';input.value=this.stateObj.state;input.setAttribute('aria-label','回放日期');
+          input.onchange=()=>this.hass.callService('date','set_value',{date:input.value},{entity_id:this.stateObj.entity_id});
+          this.append(input);
+        }
+      });
+    });
+    const native=controls.locator('more-info-content');
+    await native.waitFor({state:'attached'});
+    assert.equal(await native.evaluate(el=>el.hass===moreInfoDemo.root.hass&&el.stateObj.entity_id==='climate.ac'),true);
+    assert.equal(await native.evaluate(el=>el.entry.entity_id),'climate.ac');
+    await native.evaluate(el=>{window.originalNativeControls=el;});
+    await dialog.locator('.entity-attributes summary').click();
+    await dialog.locator('.entity-attributes dd').getByText('climate.ac',{exact:true}).waitFor();
+    await page.evaluate(()=>{
+      const state=moreInfoDemo.mock.states['climate.ac'];
+      moreInfoDemo.mock.states['climate.ac']={...state,attributes:{...state.attributes,diagnostic_label:'更新后的属性',api_token:'敏感属性'}};
+      moreInfoDemo.mock.notify();
+    });
+    await dialog.locator('.entity-attributes').getByText('更新后的属性',{exact:true}).waitFor();
+    assert.equal(await dialog.getByText('敏感属性',{exact:true}).count(),0);
+    assert.equal(await native.evaluate(el=>el===window.originalNativeControls&&el.stateObj===el.hass.states['climate.ac']),true);
+    assert.equal(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.length),0);
+    await close();
+    await page.evaluate(()=>{
+      const {mock}=moreInfoDemo,id='text.lock_access_code';
+      mock.states[id]={entity_id:id,state:'123456',attributes:{friendly_name:'访问密码',mode:'password'}};
+      customElements.define('state-card-content',class extends HTMLElement{});
+      mock.notify();
+    });
+    await emit({entityId:'text.lock_access_code'});
+    assert.equal(await dialog.locator('state-card-content').evaluate(el=>el.inDialog&&el.stateObj.entity_id==='text.lock_access_code'),true);
+    assert.equal(await dialog.locator('.generic-detail-value').innerText(),'••••••');
+    await dialog.locator('.entity-attributes summary').click();
+    assert.equal(await dialog.getByText('123456',{exact:true}).count(),0);
+    await close();
   });
-  await check('camera details keep live playback connected during PTZ and offer a single native settings entry',async()=>{
+  await check('camera opens additional controls in place, preserves playback during PTZ and supports related details',async()=>{
     const entityId='camera.balcony';
     await page.evaluate(id=>{
       const {mock}=moreInfoDemo;
       mock.states[id]={...mock.states[id],state:'idle'};
-      window.softHomeMoreInfoConfig={entities:{[id]:{features:{ptz_left:'button.camera_ptz_left'}}}};
+      window.softHomeMoreInfoConfig={entities:{[id]:{features:{ptz_left:'button.camera_ptz_left',playback_date:'date.camera_playback_date'}}}};
       mock.notify();
     },entityId);
     await emit({entityId});
@@ -83,10 +157,14 @@ try{
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'待机');
     assert.equal(await dialog.getByText('待机',{exact:true}).filter({visible:true}).count(),1);
     assert.equal(await dialog.locator('.ptz-pad').count(),0);
-    assert.equal(await dialog.getByRole('button',{name:'原生详情',exact:true}).count(),1);
+    assert.equal(await dialog.getByRole('button',{name:'原生详情',exact:true}).count(),0);
     assert.equal(await dialog.getByRole('button',{name:'播放实时画面',exact:true}).count(),1);
-    const gear=dialog.locator('.dialog-header').getByRole('button',{name:'原生详情',exact:true});
-    assert.equal(await gear.locator('ha-icon').getAttribute('icon'),'mdi:cog-outline');
+    await dialog.getByRole('button',{name:'播放实时画面',exact:true}).click();
+    const native=dialog.locator('more-info-content');
+    await native.waitFor({state:'attached'});
+    assert.equal(await native.evaluate(el=>el.stateObj.entity_id),entityId);
+    await dialog.locator('.extra-entity-controls summary').click();
+    await native.waitFor({state:'detached'});
     await page.evaluate(()=>customElements.define('ha-camera-stream',class extends HTMLElement{
       connectedCallback(){this.connections=(this.connections||0)+1;}
       disconnectedCallback(){this.disconnections=(this.disconnections||0)+1;}
@@ -129,10 +207,24 @@ try{
     assert.equal(await dialog.locator('.ptz-pad').count(),0);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'待机');
     assert.equal(await page.evaluate(()=>originalDialogPlayer.disconnections),1);
-    const count=await page.evaluate(()=>moreInfoDemo.root.nativeEvents.length);
-    await gear.click();
-    await page.waitForFunction(count=>moreInfoDemo.root.nativeEvents.length===count+1,count);
-    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.at(-1)),{entityId});
+    await dialog.locator('[data-device-section=playback] summary').click();
+    await dialog.locator('[data-info="date.camera_playback_date"]').click();
+    await dialog.locator('h2').getByText('回放日期',{exact:true}).waitFor();
+    assert.equal(await native.evaluate(el=>el.stateObj.entity_id),'date.camera_playback_date');
+    await native.getByLabel('回放日期',{exact:true}).fill('2026-10-28');
+    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)),{domain:'date',service:'set_value',data:{date:'2026-10-28'},target:{entity_id:'date.camera_playback_date'}});
+    assert.equal(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.length),0);
+    assert.equal(await page.evaluate(()=>history.state.dialog),'soft-home-more-info-dialog');
+    await dialog.getByRole('button',{name:'返回上一项详情',exact:true}).click();
+    await dialog.locator('.camera-preview').waitFor();
+    await dialog.getByRole('button',{name:'播放实时画面',exact:true}).click();
+    await stream.waitFor({state:'attached'});
+    await dialog.locator('.extra-entity-controls summary').click();
+    await stream.waitFor({state:'detached'});
+    await native.waitFor({state:'attached'});
+    await dialog.getByRole('button',{name:'播放实时画面',exact:true}).click();
+    await native.waitFor({state:'detached'});
+    await stream.waitFor({state:'attached'});
     await close();
     await page.evaluate(()=>{window.softHomeMoreInfoConfig={};});
   });
@@ -144,13 +236,20 @@ try{
     await page.waitForFunction(()=>moreInfoDemo.mock.states['number.washer_rinse_count'].state==='4');
     await close();
   });
-  await check('unsupported domains, requested native tabs and PIN locks pass through untouched',async()=>{
+  await check('alarm and PIN lock controls use the same dialog and explicit settings still reach HA',async()=>{
     const count=await page.evaluate(()=>moreInfoDemo.root.nativeEvents.length);
     await page.locator('[data-content=settings] [data-entity="alarm_control_panel.home"]').click();
-    await emit({entityId:'climate.ac',view:'history'});
+    await dialog.locator('h2').getByText('安防主机',{exact:true}).waitFor();
+    assert.equal(await dialog.locator('more-info-content').evaluate(el=>el.stateObj.entity_id),'alarm_control_panel.home');
+    await close();
     await page.evaluate(()=>{moreInfoDemo.mock.states['lock.front_door'].attributes.code_format='number';moreInfoDemo.mock.notify();});
     await emit({entityId:'lock.front_door'});
-    assert.equal(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.length),count+3);
+    assert.equal(await dialog.locator('more-info-content').evaluate(el=>el.stateObj.attributes.code_format),'number');
+    assert.equal(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.length),count);
+    await close();
+    await emit({entityId:'climate.ac',view:'settings'});
+    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.at(-1)),{entityId:'climate.ac',view:'settings'});
+    assert.equal(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.length),count+1);
     assert.equal(await dialog.locator('dialog[open]').count(),0);
   });
   await check('light, cover and generic sensor details render and retain native history access',async()=>{
@@ -290,22 +389,25 @@ try{
       await close();
     }
   });
-  await check('cleared unlock values retain the HA history/logbook element and its native show-more request',async()=>{
+  await check('cleared unlock values retain the HA history/logbook element and history requests stay in the card',async()=>{
     const before=await page.evaluate(()=>moreInfoDemo.mock.calls.length);
+    const nativeCount=await page.evaluate(()=>moreInfoDemo.root.nativeEvents.length);
     await open('sensor.door_lock_unlock_event');
     assert.equal(await dialog.locator('.generic-detail-value').innerText(),'无');
-    const history=dialog.locator('ha-more-info-history-and-logbook');
-    await history.locator('.row').first().waitFor();
-    assert.equal(await history.locator('.row').count(),5);
-    assert.equal(await history.evaluate(el=>el.entityId),'sensor.door_lock_unlock_event');
-    assert.equal(await history.evaluate(el=>el.hass===moreInfoDemo.root.hass),true);
-    await history.evaluate(el=>{window.originalHistoryComponent=el;});
+    const historyElement=dialog.locator('ha-more-info-history-and-logbook');
+    await historyElement.locator('.row').first().waitFor();
+    assert.equal(await historyElement.locator('.row').count(),5);
+    assert.equal(await historyElement.evaluate(el=>el.entityId),'sensor.door_lock_unlock_event');
+    assert.equal(await historyElement.evaluate(el=>el.hass===moreInfoDemo.root.hass),true);
+    await historyElement.evaluate(el=>{window.originalHistoryComponent=el;});
     await page.evaluate(()=>{moreInfoDemo.mock.states['sensor.door_lock_unlock_event']={...moreInfoDemo.mock.states['sensor.door_lock_unlock_event'],state:'无'};moreInfoDemo.mock.notify();});
-    assert.equal(await history.evaluate(el=>el===window.originalHistoryComponent&&el.hass===moreInfoDemo.root.hass),true);
-    await history.getByRole('button',{name:'显示更多',exact:true}).first().click();
-    await page.waitForFunction(()=>!history.state?.dialog);
-    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.at(-1)),{entityId:'sensor.door_lock_unlock_event',view:'history'});
+    assert.equal(await historyElement.evaluate(el=>el===window.originalHistoryComponent&&el.hass===moreInfoDemo.root.hass),true);
+    await historyElement.getByRole('button',{name:'显示更多',exact:true}).first().click();
+    assert.equal(await dialog.locator('.native-history').evaluate(el=>el.getRootNode().activeElement===el),true);
+    assert.equal(await page.evaluate(()=>history.state.dialog),'soft-home-more-info-dialog');
+    assert.equal(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.length),nativeCount);
     assert.equal(await page.evaluate(()=>moreInfoDemo.mock.calls.length),before);
+    await close();
     await open('event.door_lock_unlock');
     assert.equal(await dialog.getByText('指纹开锁',{exact:true}).filter({visible:true}).count(),1);
     assert.equal(await dialog.locator('.generic-detail-value').innerText(),'指纹开锁');
@@ -328,21 +430,17 @@ try{
       assert.equal(await component.locator('.row').count(),0);
     }finally{await late.close();}
   });
-  await check('missing HA history offers native access and older separate history/logbook elements remain supported',async()=>{
+  await check('older separate history and logbook can attach after an in-card loading failure',async()=>{
     const missing=await browser.newPage();
     try{
       await missing.addInitScript(()=>{window.softHomeDemoSkipHistory=true;});
       await missing.goto(`http://127.0.0.1:${port}/demo/more-info.html?entity=sensor.door_lock_unlock_event`);
       const missingDialog=missing.locator('soft-home-more-info-dialog');
-      await missingDialog.getByText('历史组件暂不可用，请在原生面板查看记录。',{exact:true}).waitFor();
-      await missingDialog.getByRole('button',{name:'查看历史与活动',exact:false}).click();
-      await missing.waitForFunction(()=>!history.state?.dialog);
-      assert.deepEqual(await missing.evaluate(()=>moreInfoDemo.root.nativeEvents.at(-1)),{entityId:'sensor.door_lock_unlock_event',view:'history'});
+      await missingDialog.getByText('历史与活动暂不可用。',{exact:true}).waitFor();
       await missing.evaluate(()=>{
         customElements.define('ha-more-info-history',class extends HTMLElement{});
         customElements.define('ha-more-info-logbook',class extends HTMLElement{});
       });
-      await missing.locator('[data-entity="sensor.door_lock_unlock_event"]').click();
       await missingDialog.locator('ha-more-info-history').waitFor({state:'attached'});
       for(const tag of ['ha-more-info-history','ha-more-info-logbook'])assert.equal(await missingDialog.locator(tag).evaluate(el=>el.entityId==='sensor.door_lock_unlock_event'&&el.hass===moreInfoDemo.root.hass),true);
     }finally{await missing.close();}
@@ -425,7 +523,7 @@ try{
       await page.setViewportSize({width,height:844});await open('climate.ac');
       const bounds=await dialog.locator('dialog').evaluate(el=>({width:el.getBoundingClientRect().width,scroll:el.scrollWidth,client:el.clientWidth,left:el.getBoundingClientRect().left,right:el.getBoundingClientRect().right}));
       assert.ok(bounds.left>=0&&bounds.right<=width,JSON.stringify(bounds));assert.ok(bounds.scroll<=bounds.client,JSON.stringify(bounds));
-      const nativeBounds=await dialog.locator('.dialog-header .native-details').boundingBox();assert.ok(nativeBounds.y>=0&&nativeBounds.y+nativeBounds.height<=844,'native escape stays visible');await close();
+      const closeBounds=await dialog.locator('.dialog-header .close').boundingBox();assert.ok(closeBounds.y>=0&&closeBounds.y+closeBounds.height<=844,'close button stays visible');await close();
     }
     await page.setViewportSize({width:320,height:844});
     for(const entity of ['light.main','cover.curtain','sensor.humidity','lock.front_door','media_player.music']){

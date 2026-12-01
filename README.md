@@ -24,9 +24,9 @@
 
 ## 可选：全局设备详情弹窗
 
-新增独立扩展 [dist/soft-home-more-info.js](dist/soft-home-more-info.js)，将 HA 的标准实体详情入口转到 Soft Home 弹窗。空调圆盘改为柔光插画与温控布局，灯光、窗帘等常见实体也有配套详情。传感器与事件实体补回 HA 原生历史和活动组件，当前为“无”的开锁事件仍能查看过往记录。右上角齿轮打开「原生详情」，完整历史页、设置、要求 PIN 的门锁及特殊类型继续使用 HA 原生流程。
+独立扩展 [dist/soft-home-more-info.js](dist/soft-home-more-info.js) 将 HA 的标准实体详情入口转到 Soft Home 弹窗。设备的更多控制、状态属性和历史活动可在同一弹窗查看，点开关联实体后可返回当前设备。需要 PIN 的门锁在弹窗里使用 HA 的门锁控件。当前为“无”的开锁事件仍能查看过往记录。
 
-通过 `frontend.extra_module_url` 全局加载后，可从仪表盘、设置或实体列表打开；首次配置需要重启 HA。它与主题 YAML 分开安装，操作说明和兼容范围见 [全局详情安装说明](docs/more-info.md)。本地预览：`http://127.0.0.1:8124/demo/more-info.html`。
+通过 `frontend.extra_module_url` 全局加载后，可从仪表盘、设置或实体列表打开。HACS 用户可以设置固定入口，之后升级卡片时同步更新全局详情。首次配置需要重启 HA。操作说明和兼容范围见 [全局详情安装说明](docs/more-info.md)。本地预览：`http://127.0.0.1:8124/demo/more-info.html`。
 
 主灯／吊灯现使用六灯头大吊灯造型，温度和湿度详情通过 HA 原生历史组件显示各自的变化曲线。对应预览：[主灯](docs/more-info-main-light-preview.png)、[温度](docs/more-info-temperature-preview.png)、[湿度](docs/more-info-humidity-preview.png)。
 
@@ -52,7 +52,7 @@
 
 1. 从 [Releases](https://github.com/maycode0-0/soft-home-card/releases/latest) 下载 `soft-home-card.js`，或使用仓库的 `dist/soft-home-card.js`。
 2. 将文件放到 HA 配置目录的 `www/soft-home-card/soft-home-card.js`（常见完整路径为 `/config/www/soft-home-card/soft-home-card.js`）。
-3. 在仪表盘资源中添加 `/local/soft-home-card/soft-home-card.js?v=1.3.0`，类型选择 **JavaScript 模块**。
+3. 在仪表盘资源中添加 `/local/soft-home-card/soft-home-card.js?v=1.4.0`，类型选择 **JavaScript 模块**。
 4. 刷新后添加 Soft Home 卡片，在可视化编辑器里选择实体。
 
 若“资源”入口不可见，先在个人资料中开启高级模式。首次创建 `www` 目录后如出现 404，重启 HA 再访问。手动升级时替换 JS 并更新 URL 的版本参数。
@@ -141,9 +141,9 @@ features:
   self_clean: switch.ac_self_clean
 ```
 
-开关、按钮、脚本直接操作所绑定实体，数值和选项参数打开 HA 原生详情调整。门锁支持主 `lock` 实体、同一设备中唯一的门锁或明确命名的远程解锁按钮，也可通过 `features.unlock` 绑定解锁实体。解锁需在卡片中确认，要求 PIN 的门锁使用 HA 原生详情。开门事件清空时，最近开门会自动从 HA Recorder 读取，查询失败时可展开记录进入原生详情。抓拍使用绑定的 `camera` / `image` 实体图片。
+开关、按钮、脚本直接操作所绑定实体，数值和选项参数可在对应实体详情中调整。门锁支持主 `lock` 实体、同一设备中唯一的门锁或明确命名的远程解锁按钮，也可通过 `features.unlock` 绑定解锁实体。解锁需在卡片中确认，要求 PIN 的门锁使用 HA 门锁控件验证。开门事件清空时，最近开门会自动从 HA Recorder 读取，查询失败时可打开事件实体详情。抓拍使用绑定的 `camera` / `image` 实体图片。
 
-摄像头可在预览画面中央播放或暂停实时视频，优先使用 HA 的 `ha-camera-stream`。该组件未加载时，播放按钮会打开实体详情。录像查询、播放、临时密码和授权由具体集成提供，需绑定该设备已有的实体。回放日期与时间通过绑定实体的原生详情设置。卡片不包含厂商私有录像检索或独立授权管理功能。
+摄像头可在预览画面中央播放或暂停实时视频，优先使用 HA 的 `ha-camera-stream`。该组件未加载时，播放按钮会打开摄像头实体控制。录像查询、播放、临时密码和授权由具体集成提供，需绑定该设备已有的实体。回放日期与时间通过绑定实体的详情设置。卡片不包含厂商私有录像检索或独立授权管理功能。
 
 欧瑞博门锁的「高级功能」可使用集成提供的临时密码和授权面板。面板仅在展开时加载，并限定到当前门锁。若已绑定临时密码或授权实体，卡片直接使用这些绑定。
 
@@ -198,12 +198,12 @@ features:
 | `select` / `input_select` | 选择实体提供的选项 |
 | `button` / `input_button` | 执行按钮 |
 | `vacuum` | 按实际能力显示启动、暂停、回充、停止、定位与吸力 |
-| `lock` | 上锁 / 确认后解锁；要求 PIN 时使用原生详情 |
-| `sensor` / 其他 | 只读状态与 HA 原生详情入口 |
+| `lock` | 上锁 / 确认后解锁；要求 PIN 时使用 HA 门锁控件 |
+| `sensor` / 其他 | 只读状态与实体详情入口 |
 
 **幕布与支架的位置语义：**HA 标准 `current_position` 是 0=关闭、100=开启。默认直接显示“开启程度”。选择“反转行程读数”后显示 `100 − current_position`，拖动也反向换算；适用于“关闭=幕布落下”的集成。上升/下降始终调用 `open_cover`/`close_cover`，不会调换电机命令。以实际集成定义为准。
 
-光源不支持亮度或色温时，相应滑条不会出现。双设定点温控器不显示单温度按钮，可进入 HA 原生详情使用上下限温度。历史曲线通过 HA 原生详情查看；设备专属功能可通过 `features` 或辅助实体操作。
+光源不支持亮度或色温时，相应滑条不会出现。双设定点温控器可在实体详情中调节上下限温度。详情内可查看 HA 历史曲线；设备专属功能可通过 `features` 或辅助实体操作。
 
 ## 少量 YAML 示例（可选）
 
@@ -269,6 +269,7 @@ npm run demo
 - `assets/devices/`：23 个可编辑 SVG 插画，构建时嵌入 JS。
 - `dist/soft-home-card.js`：提交到仓库的 HACS 安装文件；修改源码后必须重新构建。
 - `dist/soft-home-more-info.js`：可选的全局实体详情扩展，和卡片一同构建。
+- `dist/soft-home-more-info-loader.js`：全局详情的固定入口，加载 HACS 已安装的扩展版本。
 - `demo/` 和 `test/`：交互预览、逻辑测试和浏览器测试。
 - `hacs.json`：HACS 安装元数据。
 
@@ -277,10 +278,10 @@ npm run demo
 1. 更新 `package.json` 版本，并运行 `npm install --package-lock-only` 同步锁文件。
 2. 在 `CHANGELOG.md` 添加对应版本说明；更新手动安装示例的版本参数。
 3. 运行 `npm run build && npm run check && npm test && npm run test:browser && npm run test:more-info`。
-4. 将源码、版本信息、锁文件和 `dist/` 下的两个 JS 一起提交并推送。
-5. 创建与版本一致的标签，例如 `git tag -a v1.3.0 -m "Soft Home Card v1.3.0"`，再执行 `git push origin v1.3.0`。
+4. 将源码、版本信息、锁文件和 `dist/` 下的 JS 一起提交并推送。
+5. 创建与版本一致的标签，例如 `git tag -a v1.4.0 -m "Soft Home Card v1.4.0"`，再执行 `git push origin v1.4.0`。
 
-GitHub Actions 会重新构建并检查提交的 JS 是否一致，运行逻辑测试与 Chromium 交互测试。全部通过后才创建 GitHub Release，附上 `soft-home-card.js`、`soft-home-more-info.js` 和 `SHA256SUMS`。HACS 根据 Release 显示卡片更新。工作流使用 GitHub 自带的 `GITHUB_TOKEN`。
+GitHub Actions 会重新构建并检查提交的 JS 是否一致，运行逻辑测试与 Chromium 交互测试。全部通过后才创建 GitHub Release，附上卡片、详情扩展、固定入口和 `SHA256SUMS`。HACS 根据 Release 显示卡片更新。工作流使用 GitHub 自带的 `GITHUB_TOKEN`。
 
 CI 在主分支提交和拉取请求上运行，也可手动触发。推送 `v*` 标签后，「Release」工作流会先运行同一套检查。GitHub Action 版本固定到提交 SHA，并由 Dependabot 提议更新。主分支也能在 HACS 中下载，日常安装推荐选择正式 Release。
 

@@ -1,4 +1,4 @@
-/* Soft Home Card v1.3.0 | No runtime dependencies | Local SVG artwork */
+/* Soft Home Card v1.4.0 | No runtime dependencies | Local SVG artwork */
 (() => {
 'use strict';
 // Generated from assets/devices. Do not edit by hand.
