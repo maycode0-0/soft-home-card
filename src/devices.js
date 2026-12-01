@@ -1,8 +1,9 @@
 import { DEVICE_FIELDS } from './device-fields.js';
-import { readMetric, available, actionAvailable, hasService, DOMAIN, auxiliaryCommand } from './model.js';
+import { readMetric, available, actionAvailable, hasService, DOMAIN, auxiliaryCommand, number } from './model.js';
 
 export const LIGHT_DEVICES=['wall_light','spotlight','downlight','pendant_light','led_strip','bathroom_mirror'];
 export const COVER_DEVICES=['curtain','screen','projector_lift'];
+export const ORVIBO_PASSWORD_CARD='orvibo-smart-control-temp-password-card';
 const ONVIF_PTZ_DIRECTIONS={ptz_up:{tilt:'UP'},ptz_down:{tilt:'DOWN'},ptz_left:{pan:'LEFT'},ptz_right:{pan:'RIGHT'}};
 const DOOR_EVENT_PLACEHOLDERS=new Set(['','无','none','null','unknown','unavailable']);
 
@@ -11,6 +12,60 @@ export function doorEventLabel(item){
   if(DOOR_EVENT_PLACEHOLDERS.has(state.toLowerCase()))return '';
   const label=typeof item.attributes?.event_type==='string'?item.attributes.event_type.trim()||state:state;
   return DOOR_EVENT_PLACEHOLDERS.has(label.toLowerCase())?'':label;
+}
+
+export function doorLockBattery(hass,c,online){
+  const refs=[
+    c.features?.battery&&{entity:c.features.battery},
+    hass.states?.[c.entity]?.attributes?.battery_level!=null&&{entity:c.entity,attribute:'battery_level',unit:'%'},
+    c.features?.lithium_battery&&{entity:c.features.lithium_battery},
+  ].filter(Boolean);
+  const readings=refs.map(ref=>readMetric(hass,ref));
+  const battery=readings.find(reading=>reading.valid)||readings[0];
+  return battery&&(!online?{...battery,text:'—',unit:''}:battery);
+}
+
+export function orviboLockDevice(hass,c,v,service){
+  if(c.device!=='door_lock'||!v.online||!hass.callWS||!hasService(hass,'orvibo_smart_control',service))return '';
+  const entry=hass.entities?.[c.entity]||Object.values(hass.entities||{}).find(item=>item.entity_id===c.entity);
+  if(entry?.platform&&entry.platform!=='orvibo_smart_control')return '';
+  return entry?.device_id||c.device_id||'';
+}
+
+export async function orviboLockScope(hass,deviceId,entityId){
+  const [entities,devices]=await Promise.all(['entity','device'].map(kind=>hass.callWS({type:`config/${kind}_registry/list`})));
+  const device=devices.find(item=>item.id===deviceId);
+  const identifier=device?.identifiers?.find(([domain,id])=>domain==='orvibo_smart_control'&&id)?.[1];
+  const scopedEntities=entities.filter(item=>item.device_id===deviceId&&item.platform==='orvibo_smart_control');
+  const entity=scopedEntities.find(item=>item.entity_id===entityId);
+  if(!identifier||!entity)throw new Error('未找到当前门锁的欧瑞博设备绑定。');
+  return {identifier:String(identifier),entryId:entity.config_entry_id,device,entities:scopedEntities};
+}
+
+export async function orviboSnapshotRecords(hass,scope,limit){
+  const result=await hass.callWS({
+    type:'call_service',domain:'orvibo_smart_control',service:'list_events',return_response:true,
+    service_data:{device_id:scope.identifier,media_type:'image',limit,...(scope.entryId?{entry_id:scope.entryId}:{})},
+  });
+  if(result?.response?.error||!Array.isArray(result?.response?.events))throw new Error('无法读取本地抓拍列表。');
+  const captures=new Map();
+  for(const event of result.response.events){
+    if(event?.type!=='image'||String(event.device_id)!==scope.identifier||
+       typeof event.media_id!=='string'||!event.media_id.startsWith('media-source://orvibo_smart_control/archive/')||captures.has(event.media_id))continue;
+    captures.set(event.media_id,{id:event.media_id,time:number(event.time)});
+    if(captures.size===limit)break;
+  }
+  return [...captures.values()];
+}
+
+export async function resolveOrviboSnapshot(hass,mediaId){
+  const result=await hass.callWS({type:'media_source/resolve_media',media_content_id:mediaId});
+  const prefix='/api/orvibo_smart_control/media/',localPrefix=hass.hassUrl?.(prefix);
+  if(typeof result?.url==='string'){
+    if(result.url.startsWith(prefix))return hass.hassUrl?.(result.url)||result.url;
+    if(localPrefix&&result.url.startsWith(localPrefix))return result.url;
+  }
+  throw new Error('抓拍图片地址无效。');
 }
 
 export function onvifPtzAvailable(hass,c){

@@ -16,6 +16,8 @@ export const DEVICES = {
   vacuum: ['扫地机器人','mdi:robot-vacuum','blue'], camera: ['摄像头','mdi:cctv','blue'],
 };
 export const ONVIF_PTZ_MODES = {ContinuousMove:'连续移动（点按）',RelativeMove:'相对移动',off:'关闭'};
+export const DEFAULT_SNAPSHOT_LIMIT=30;
+export const MAX_SNAPSHOT_LIMIT=500;
 export const DOMAIN = id => String(id || '').split('.')[0];
 export const clamp = (value,min,max) => Math.min(max,Math.max(min,value));
 export const number = value => value === null || value === undefined || (typeof value === 'string' && !value.trim()) || typeof value === 'boolean' || !['number','string'].includes(typeof value) || !Number.isFinite(Number(value)) ? null : Number(value);
@@ -35,6 +37,7 @@ export function validateConfig(config) {
   if (!['light','dark','auto'].includes(c.theme)) throw new Error('theme 必须为 light、dark 或 auto。');
   if (c.accent && !['blue','warm'].includes(c.accent)) throw new Error('accent 必须为 blue 或 warm。');
   if(c.onvif_ptz!=null&&(typeof c.onvif_ptz!=='string'||!Object.hasOwn(ONVIF_PTZ_MODES,c.onvif_ptz)))throw new Error('onvif_ptz 必须为 ContinuousMove、RelativeMove 或 off。');
+  if(c.snapshot_limit!=null&&(!Number.isInteger(c.snapshot_limit)||c.snapshot_limit<1||c.snapshot_limit>MAX_SNAPSHOT_LIMIT))throw new Error(`snapshot_limit 必须为 1–${MAX_SNAPSHOT_LIMIT} 的整数。`);
   if(c.washer!=null){
     if(typeof c.washer!=='object'||Array.isArray(c.washer))throw new Error('washer 必须为实体绑定对象。');
     for(const [key,id] of Object.entries(c.washer))if(!Object.hasOwn(WASHER_FIELDS,key)||typeof id!=='string'||!entityPattern.test(id))throw new Error(`washer.${key} 不是有效的洗衣机实体绑定。`);
@@ -123,6 +126,22 @@ function autoPrimary(hass,c,state) {
   return {text:value === null ? (available(state) && ['on','off'].includes(state.state) ? (state.state==='on'?'ON':'OFF') : '—') : String(Number(value.toFixed(1))),unit,number:value,label,ratio};
 }
 
+function doorLockTarget(hass,c){
+  if(DOMAIN(c.entity)==='lock')return c.entity;
+  if(c.features?.unlock)return c.features.unlock;
+  const entries=Object.values(hass.entities||{});
+  const deviceId=entries.find(entry=>entry.entity_id===c.entity)?.device_id;
+  if(!deviceId)return null;
+  const related=entries.filter(entry=>entry.device_id===deviceId&&!entry.disabled_by);
+  const name=entry=>hass.states?.[entry.entity_id]?.attributes?.friendly_name||entry.name||entry.original_name||'';
+  const locks=related.filter(entry=>DOMAIN(entry.entity_id)==='lock'&&!/童锁|儿童锁|child[ _-]?lock|(?:control|panel|button)[ _-]?lock/i.test(entry.entity_id+' '+name(entry)));
+  if(locks.length)return locks.length===1?locks[0].entity_id:null;
+  const unlock=DEVICE_FIELDS.door_lock.unlock;
+  const buttons=related.filter(entry=>DOMAIN(entry.entity_id)==='button'&&
+    (unlock.match.test(String(name(entry)).trim())||/(?:^|[._])remote_unlock$/.test(entry.entity_id)));
+  return buttons.length===1?buttons[0].entity_id:null;
+}
+
 export function capabilities(hass,c,state) {
   const a = state?.attributes || {}, domain = DOMAIN(c.entity);
   const allowed = actionAvailable(state) && hass?.connected !== false && !c.read_only;
@@ -180,8 +199,22 @@ export function capabilities(hass,c,state) {
     if(buttons.length)caps.controls.push({id:'vacuum_actions',kind:'buttons',buttons});
     if(feature(state,32)&&Array.isArray(a.fan_speed_list)&&can('set_fan_speed'))caps.controls.push({id:'fan_speed',kind:'select',label:'吸力',options:a.fan_speed_list,value:a.fan_speed,service:'set_fan_speed'});
   }
-  if(domain==='lock'){
-    const buttons=[['lock','lock','上锁'],['unlock','unlock','解锁']].filter(([id,service])=>can(service)&&!a.code_format&&!(id==='unlock'&&state.state==='unlocked')&&!(id==='lock'&&state.state==='locked')).map(([id,service,label])=>({id,service,label}));
+  if(allowed&&(domain==='lock'||c.device==='door_lock')){
+    const entity=c.device==='door_lock'?doorLockTarget(hass,c):c.entity;
+    const target=hass.states?.[entity],targetDomain=DOMAIN(entity),buttons=[];
+    if(actionAvailable(target)){
+      if(targetDomain==='lock'){
+        if(target.attributes?.code_format){
+          if(c.device==='door_lock'&&hasService(hass,'lock','unlock'))caps.lockInfo=entity;
+        }else{
+          if(target.state!=='locked'&&hasService(hass,'lock','lock'))buttons.push({id:'lock',service:'lock',label:'上锁',entity});
+          if(target.state!=='unlocked'&&hasService(hass,'lock','unlock'))buttons.push({id:'unlock',service:'unlock',label:'解锁',entity});
+        }
+      }else{
+        const service=targetDomain==='script'?'turn_on':'press';
+        if(hasService(hass,targetDomain,service))buttons.push({id:'unlock',service,label:'解锁',entity});
+      }
+    }
     if(buttons.length)caps.controls.push({id:'lock_actions',kind:'buttons',buttons});
   }
   return caps;
@@ -224,12 +257,12 @@ export function buildView(hass,c) {
 export function commandFor(hass,c,id,input) {
   const state=hass?.states?.[c.entity],caps=capabilities(hass,c,state);
   if (!caps.allowed) throw new Error('当前实体不可操作。');
-  let service,data={};
+  let service,data={},targetEntity=c.entity;
   if(id==='power')service=caps.power;
   else {
     const control=caps.controls.find(x=>x.id===id);
     const button=caps.controls.flatMap(x=>x.buttons||[]).find(x=>x.id===id);
-    if(button){service=button.service;data={...(button.data||{})};}
+    if(button){service=button.service;data={...(button.data||{})};targetEntity=button.entity||c.entity;}
     else if(control){
       service=control.service;
       if(control.kind==='color'){
@@ -254,7 +287,7 @@ export function commandFor(hass,c,id,input) {
     }
   }
   if(!service)throw new Error('设备不支持该操作。');
-  return {domain:caps.domain,service,data,target:{entity_id:c.entity},...(caps.domain==='lock'&&id==='unlock'?{confirmation:'确认解锁门锁？'}:{})};
+  return {domain:DOMAIN(targetEntity),service,data,target:{entity_id:targetEntity},...(id==='unlock'?{confirmation:'确认解锁门锁？'}:{})};
 }
 
 export function auxiliaryCommand(hass,c,index) {

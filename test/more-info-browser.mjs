@@ -37,7 +37,11 @@ try{
     await open('climate.ac');
     assert.equal(await dialog.locator('h2').innerText(),'主卧中央空调');
     assert.equal(await dialog.locator('.climate-overview').count(),1);
-    assert.match(await dialog.locator('.status-note').innerText(),/当前 20 °C/);
+    assert.match(await dialog.locator('.climate-overview output').innerText(),/26 °C/);
+    assert.equal(await dialog.locator('.air_conditioner-card [data-readout]').count(),0);
+    assert.match(await dialog.locator('.environment-readings').innerText(),/20 °C/);
+    assert.match(await dialog.locator('.environment-readings').innerText(),/63 %/);
+    assert.equal(await dialog.getByText('设定温度',{exact:true}).count(),1);
     assert.equal(await page.evaluate(()=>history.state.dialog),'soft-home-more-info-dialog');
     assert.equal(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.length),0);
     await dialog.getByRole('button',{name:'升高温度',exact:true}).click();
@@ -49,7 +53,7 @@ try{
   await check('HA-provided updates change readings and mode without recreating the panel',async()=>{
     await page.evaluate(()=>{const p=moreInfoDemo.root.shadowRoot.querySelector('soft-home-more-info-dialog').shadowRoot.querySelector('soft-home-entity-panel');window.originalPanel=p;moreInfoDemo.mock.themes={darkMode:true};moreInfoDemo.mock.states['climate.ac']={...moreInfoDemo.mock.states['climate.ac'],attributes:{...moreInfoDemo.mock.states['climate.ac'].attributes,current_temperature:21}};moreInfoDemo.mock.notify();});
     await dialog.locator('dialog.dark').waitFor();
-    assert.match(await dialog.locator('.status-note').innerText(),/当前 21 °C/);
+    await dialog.locator('.environment-readings').getByText('21 °C',{exact:true}).waitFor();
     assert.equal(await dialog.locator('soft-home-entity-panel').evaluate(el=>el===window.originalPanel),true);
   });
   await check('backend failures stay visible and do not fabricate an updated preset',async()=>{
@@ -93,14 +97,30 @@ try{
     assert.equal(await stream.evaluate(el=>el.stateObj.entity_id),entityId);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'实时预览');
     await stream.evaluate(el=>{window.originalDialogPlayer=el;});
+    const frame=dialog.locator('dialog[open]'),idleSize=await frame.boundingBox();
+    const sending=dialog.getByRole('status').filter({hasText:'正在发送操作…'});
+    await page.evaluate(()=>{
+      const {mock}=moreInfoDemo,callService=mock.callService;
+      mock.callService=async (...args)=>{
+        await callService(...args);
+        await new Promise(resolve=>{window.finishDialogPtz=resolve;});
+        mock.callService=callService;
+        mock.notify();
+      };
+      mock.notify();
+    });
     await dialog.locator('[data-feature=ptz_left]').click();
-    await page.waitForFunction(()=>moreInfoDemo.mock.calls.at(-1)?.target?.entity_id==='button.camera_ptz_left');
+    await sending.waitFor();
+    assert.equal(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)?.target?.entity_id),'button.camera_ptz_left');
+    assert.deepEqual(await frame.boundingBox(),idleSize);
     await page.evaluate(id=>{
       const {mock}=moreInfoDemo;
       mock.states[id]={...mock.states[id],last_updated:new Date().toISOString()};
       mock.notify();
+      window.finishDialogPtz();
     },entityId);
     await dialog.locator('[data-feature=ptz_left]:enabled').waitFor();
+    assert.deepEqual(await frame.boundingBox(),idleSize);
     assert.equal(await stream.evaluate(el=>el===originalDialogPlayer&&el.connections===1&&!el.disconnections),true);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'实时预览');
     await dialog.locator('.camera-preview').hover({position:{x:12,y:12}});
@@ -139,11 +159,25 @@ try{
       await open(entity);assert.equal(await dialog.locator(selector).count(),1);await close();
     }
   });
+  await check('simple switches expose one action and numeric settings use their control as the readout',async()=>{
+    await open('switch.vent');
+    assert.equal(await dialog.locator('.power').isVisible(),false);
+    await dialog.getByRole('button',{name:'开启设备',exact:true}).click();
+    await dialog.getByRole('button',{name:'关闭设备',exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)),{domain:'switch',service:'turn_on',data:{},target:{entity_id:'switch.vent'}});
+    await close();
+    await page.locator('[data-page=settings]').click();
+    await open('number.washer_rinse_count','[data-content=settings]');
+    assert.equal(await dialog.locator('.generic-detail-value').count(),0);
+    assert.equal(await dialog.getByRole('slider',{name:'设定值'}).isVisible(),true);
+    await close();
+    await page.locator('[data-page=dashboard]').click();
+  });
   await check('child locks show key-protection controls and only call their own lock entity',async()=>{
     await open('lock.washer_child_lock');
     assert.equal(await dialog.locator('[data-lock-kind=child]').count(),1);
     assert.equal(await dialog.locator('.lock-summary,.lock-art').count(),0);
-    assert.equal(await dialog.locator('.status-pill').innerText(),'童锁已关闭');
+    assert.equal(await dialog.getByText('童锁已关闭',{exact:true}).filter({visible:true}).count(),1);
     await dialog.getByRole('button',{name:'开启童锁',exact:true}).click();
     await dialog.getByRole('button',{name:'关闭童锁',exact:true}).waitFor();
     assert.deepEqual(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)),{domain:'lock',service:'lock',data:{},target:{entity_id:'lock.washer_child_lock'}});
@@ -169,6 +203,7 @@ try{
     await page.evaluate(()=>{delete moreInfoDemo.mock.states['lock.front_door'].attributes.code_format;moreInfoDemo.mock.states['lock.front_door'].state='locked';moreInfoDemo.mock.notify();});
     await open('lock.front_door');
     assert.equal(await dialog.locator('.lock-art svg').count(),1);
+    assert.equal(await dialog.getByText('已上锁',{exact:true}).filter({visible:true}).count(),1);
     assert.equal(await dialog.locator('[data-lock-kind=child]').count(),0);
     const promptPromise=page.waitForEvent('dialog'),click=dialog.getByRole('button',{name:'解锁',exact:true}).click();
     const prompt=await promptPromise;assert.equal(prompt.message(),'确认解锁门锁？');await prompt.accept();await click;
@@ -176,23 +211,64 @@ try{
     assert.equal(await dialog.locator('.lock-summary.warning').count(),1);
     assert.equal(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1).target.entity_id),'lock.front_door');await close();
   });
-  await check('door lock details leave room around highlighted actions and ignore empty openings',async()=>{
+  await check('door lock details load the latest opening before expansion and stay anchored',async()=>{
+    await page.evaluate(()=>{
+      const h=moreInfoDemo.mock,entity='sensor.front_door_lithium_battery';
+      h.states[entity]={entity_id:entity,state:'44',attributes:{friendly_name:'锂电池电量',unit_of_measurement:'%'}};
+      h.entities[entity]={entity_id:entity,device_id:h.entities['lock.front_door'].device_id};
+      h.notify();
+    });
     await open('lock.front_door');
     const recent=dialog.locator('.recent-event'),history=dialog.locator('[data-history]');
-    assert.equal(await recent.locator('strong').innerText(),'—');
-    assert.equal(await recent.locator('.event-date').count(),0);
+    assert.equal(await dialog.locator('.dialog-battery strong').innerText(),'60%');
+    assert.equal(await dialog.locator('.feature-tile[data-info="sensor.front_door_lithium_battery"]').count(),0);
+    await dialog.locator('.snapshot-button').click();
+    const imageDialog=dialog.getByRole('dialog',{name:'猫眼抓拍'});
+    await imageDialog.getByRole('img',{name:'猫眼最新抓拍'}).waitFor({state:'visible'});
+    await imageDialog.getByRole('button',{name:'关闭抓拍'}).click();
+    await imageDialog.waitFor({state:'detached'});
+    await recent.getByText('内开',{exact:true}).waitFor({timeout:2500});
+    assert.equal(await history.getAttribute('aria-expanded'),'false');
+    assert.equal(await recent.locator('.event-date').isVisible(),true);
     assert.equal(await recent.evaluate(el=>getComputedStyle(el).paddingInlineStart),'12px');
     assert.equal(await history.evaluate(el=>getComputedStyle(el.parentElement).paddingBlockStart),'8px');
+    const before=await history.boundingBox();
     await history.click();
     await dialog.locator('.history-item').first().waitFor();
     assert.equal(await recent.locator('strong').innerText(),'内开');
+    assert.equal((await history.boundingBox()).y,before.y);
+    await history.click();
+    await dialog.locator('.history-item').first().waitFor({state:'detached'});
+    assert.equal((await history.boundingBox()).y,before.y);
     await close();
+  });
+  await check('a door-lock status sensor uses the confirmed unlock action of its own device',async()=>{
+    const entity='sensor.front_door_status',button='button.front_door_remote_unlock';
+    await page.evaluate(({entity,button})=>{
+      const h=moreInfoDemo.mock,device_id='sensor_backed_door_lock';
+      h.states[entity]={entity_id:entity,state:'已上锁',attributes:{friendly_name:'门锁 锁状态'}};
+      h.states[button]={entity_id:button,state:'unknown',attributes:{friendly_name:'门锁 远程解锁'}};
+      h.entities[entity]={entity_id:entity,device_id};
+      h.entities[button]={entity_id:button,device_id};
+      window.softHomeMoreInfoConfig={entities:{[entity]:{device:'door_lock'}}};
+      h.notify();
+    },{entity,button});
+    await emit({entityId:entity});
+    const unlock=dialog.getByRole('button',{name:'解锁',exact:true});
+    const promptPromise=page.waitForEvent('dialog'),click=unlock.click();
+    const prompt=await promptPromise;
+    assert.equal(prompt.message(),'确认解锁门锁？');await prompt.accept();await click;
+    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)),{domain:'button',service:'press',data:{},target:{entity_id:button}});
+    await close();
+    await page.evaluate(()=>{window.softHomeMoreInfoConfig={};});
   });
   await check('main lights render a six-lamp chandelier and their brightness still targets the main light',async()=>{
     await open('light.main');
     assert.equal(await dialog.locator('soft-home-entity-panel').evaluate(el=>el._config.device),'pendant_light');
     assert.equal(await dialog.locator('[data-art=chandelier]').count(),1);
     assert.equal(await dialog.locator('[data-lamp]').count(),6);
+    assert.equal(await dialog.getByText('亮度',{exact:true}).filter({visible:true}).count(),1);
+    assert.equal(await dialog.getByText('已开启',{exact:true}).filter({visible:true}).count(),1);
     const brightness=dialog.locator('input[data-control=brightness]');await brightness.fill('55');await brightness.dispatchEvent('input');await brightness.dispatchEvent('change');
     await page.waitForFunction(()=>moreInfoDemo.mock.calls.at(-1).target.entity_id==='light.main');
     assert.deepEqual(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1).data),{brightness_pct:55});
@@ -208,6 +284,9 @@ try{
       assert.equal(await component.evaluate(el=>el.hass===moreInfoDemo.root.hass),true);
       assert.match(await dialog.locator('.generic-detail-value').innerText(),new RegExp(unit));
       assert.equal(await component.locator(`[data-trend=${kind}] path[stroke="currentColor"]`).count(),1);
+      const attributes=await dialog.locator('.entity-attributes').boundingBox();
+      const chart=await component.boundingBox();
+      assert.ok(attributes.y>=chart.y+chart.height);
       await close();
     }
   });
@@ -228,7 +307,7 @@ try{
     assert.deepEqual(await page.evaluate(()=>moreInfoDemo.root.nativeEvents.at(-1)),{entityId:'sensor.door_lock_unlock_event',view:'history'});
     assert.equal(await page.evaluate(()=>moreInfoDemo.mock.calls.length),before);
     await open('event.door_lock_unlock');
-    assert.equal(await dialog.locator('.status-pill').innerText(),'指纹开锁');
+    assert.equal(await dialog.getByText('指纹开锁',{exact:true}).filter({visible:true}).count(),1);
     assert.equal(await dialog.locator('.generic-detail-value').innerText(),'指纹开锁');
     assert.equal(await dialog.locator('ha-more-info-history-and-logbook').evaluate(el=>el.entityId),'event.door_lock_unlock');
     await close();
@@ -347,6 +426,16 @@ try{
       const bounds=await dialog.locator('dialog').evaluate(el=>({width:el.getBoundingClientRect().width,scroll:el.scrollWidth,client:el.clientWidth,left:el.getBoundingClientRect().left,right:el.getBoundingClientRect().right}));
       assert.ok(bounds.left>=0&&bounds.right<=width,JSON.stringify(bounds));assert.ok(bounds.scroll<=bounds.client,JSON.stringify(bounds));
       const nativeBounds=await dialog.locator('.dialog-header .native-details').boundingBox();assert.ok(nativeBounds.y>=0&&nativeBounds.y+nativeBounds.height<=844,'native escape stays visible');await close();
+    }
+    await page.setViewportSize({width:320,height:844});
+    for(const entity of ['light.main','cover.curtain','sensor.humidity','lock.front_door','media_player.music']){
+      await open(entity);
+      const fits=await dialog.locator('soft-home-entity-panel').evaluate(panel=>{
+        const card=panel.shadowRoot.querySelector('ha-card');
+        return card.scrollWidth<=card.clientWidth+1;
+      });
+      assert.ok(fits,`controls fit at 320 px for ${entity}`);
+      await close();
     }
     await page.emulateMedia({reducedMotion:'reduce'});await open('climate.ac');
     assert.equal(await dialog.locator('.close').evaluate(el=>getComputedStyle(el).transitionDuration),'0s');await close();

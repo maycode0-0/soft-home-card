@@ -11,6 +11,37 @@ button,select,input{font:inherit;color:inherit}button,select{border:1px solid va
 .generic-overview>div{min-width:0}.generic-kicker,.generic-state{display:block;font-size:11px;line-height:1.7;color:var(--soft-muted)}.generic-value{display:block;font-size:44px;line-height:1.4;font-weight:650;letter-spacing:-1.5px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.generic-value small{font-size:14px;font-weight:450;letter-spacing:0;margin-left:4px;color:var(--soft-muted)}.generic-value.textual{font-size:25px;letter-spacing:0}.generic-overview .hero{height:140px;padding:0}.generic-card .panel{display:block;padding:16px;border-radius:20px;box-shadow:var(--soft-shadow)}.generic-card .panel>.extra{margin-top:12px}.generic-card .controls:empty{display:none}.generic-card .main-title{font-size:15px}.generic-card .stats{padding:15px 0 0;box-shadow:none;border:0;background:transparent}
 .generic-progress{margin:0 0 18px}.generic-progress-track{height:6px;border-radius:6px;background:var(--soft-line);overflow:hidden}.generic-progress-track>span{display:block;height:100%;background:var(--accent);border-radius:6px}
 .availability-note{display:flex;align-items:center;gap:7px;font-size:11px;line-height:1.6;color:var(--soft-muted);background:var(--soft-panel);border:1px solid var(--soft-line);border-radius:12px;padding:10px 12px;margin-top:16px}.availability-note ha-icon{--mdc-icon-size:18px;flex-shrink:0}.availability-note.unavailable{color:#99632c;background:#fbf2e6;border-color:#edd8b9}:host([dark]) .availability-note.unavailable{color:#f1c995;background:#483a29;border-color:#685134}
+.dashboard-card .header .icon-button{border-radius:12px;border-color:transparent;background:transparent;box-shadow:none;color:var(--soft-muted)}
+.dashboard-card .header .icon-button:hover:not(:disabled){background:var(--soft-panel);color:var(--accent)}
+.dashboard-card .header .card-power{border-color:var(--soft-line);color:var(--soft-blue)}
+.dashboard-card .header .card-power.is-on{background:var(--soft-blue);border-color:var(--soft-blue);color:var(--soft-bg)}
+.dashboard-card .header .card-power.is-on:hover:not(:disabled){background:color-mix(in srgb,var(--soft-blue),var(--soft-text) 15%);color:var(--soft-bg)}
+.dashboard-card .header .status{letter-spacing:0;line-height:1.35}
+.dashboard-card :is(.device-overview,.cover-overview,.fridge-overview,.washer-overview,.generic-overview,.sensor-overview){
+  background:linear-gradient(120deg,color-mix(in srgb,var(--overview-color,var(--accent)),var(--soft-bg) 88%),var(--soft-bg));
+  border:1px solid color-mix(in srgb,var(--overview-color,var(--accent)),var(--soft-line) 90%);
+}
+.dashboard-card .hero{background:none}
+.dashboard-card .hero:hover:not(:disabled){background:radial-gradient(ellipse,color-mix(in srgb,var(--soft-panel),transparent 32%),transparent 70%)}
+.card-main-control .control-label,.climate-target .control-label{font-size:11px;line-height:1.35}
+.card-main-control:has(.stepper) .control-label,.climate-target:has(.stepper) .control-label{margin-bottom:3px}
+:is(.card-main-control,.climate-target) .stepper{display:grid;grid-template-columns:repeat(2,44px);gap:6px;width:max-content;max-width:100%}
+:is(.card-main-control,.climate-target) .stepper output{grid-area:1/1/2/3;text-align:start;font-size:clamp(24px,9cqi,42px);font-weight:680;line-height:1.14;letter-spacing:-.04em}
+:is(.card-main-control,.climate-target) .stepper button{min-width:44px;padding:0;box-shadow:none;border-color:var(--soft-line)}
+.card-main-control .control-label output{font-size:20px;line-height:1.05;font-variant-numeric:tabular-nums}
+.generic-card .panel{background:transparent;border:0;padding:0;box-shadow:none}
+.generic-card .panel>.controls,.generic-card .panel>.extra{margin-top:0}
+.generic-card .panel>.controls+.extra{margin-top:10px}
+.generic-card .extra button{min-height:44px;font-size:12px}
+.generic-card .metric-summary{padding:10px 0 0;border-top:1px solid var(--soft-line);border-radius:0}
+.generic-reading{display:flex;justify-content:space-between;gap:8px;margin:9px 0 0;color:var(--soft-muted);font-size:11px;overflow-wrap:anywhere}
+.generic-reading strong{color:var(--soft-text);text-align:end;font-variant-numeric:tabular-nums}
+.generic-card .generic-overview:has(.card-main-control){grid-template-columns:minmax(0,1fr) minmax(0,37%)}
+input[type=range]:not(.color-temperature)::-webkit-slider-runnable-track{
+  background:linear-gradient(var(--range-direction,to right),var(--accent) 0 var(--range-progress,0%),var(--soft-line) var(--range-progress,0%) 100%);
+}
+input[type=range]:not(.color-temperature)::-moz-range-progress{background:var(--accent);height:6px;border-radius:5px}
+:host(:dir(rtl)){--range-direction:to left}
 @container(max-width:340px){ha-card{padding:14px}.header{gap:7px}.header>.device-icon{display:none}.generic-overview{padding:12px;min-height:155px;margin:16px 0}.generic-value{font-size:38px}.generic-overview .hero{height:130px}.name{font-size:16px}.hero{height:180px;padding:0 5px}.panel{grid-template-columns:74px minmax(0,1fr);padding:14px 10px;gap:10px}.status{font-size:9px;padding:5px 6px;max-width:67px}.stats{padding:12px 10px}.metric-grid{gap:6px}.metric{padding-left:6px}.metric-value{font-size:12px}}
 @container(max-width:260px){.panel{grid-template-columns:1fr}.main-info{text-align:center}.status{display:none}.generic-overview{grid-template-columns:minmax(0,1fr) minmax(0,44%);gap:2px;padding:10px}.generic-value{font-size:32px}.generic-value.textual{font-size:22px}.generic-overview .hero{height:120px}.hero{height:155px}.metric-grid{grid-template-columns:1fr}.metric{border:0;padding:0}.metric-value{margin-top:2px}}
 @media(prefers-reduced-motion:reduce){*,*:before{transition:none!important}}

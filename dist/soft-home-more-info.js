@@ -1,4 +1,4 @@
-/* Soft Home More Info v1.2.4 | Optional global entity dialogs | No runtime dependencies */
+/* Soft Home More Info v1.3.0 | Optional global entity dialogs | No runtime dependencies */
 (() => {
 'use strict';
 // Generated from assets/devices. Do not edit by hand.
@@ -98,6 +98,7 @@ const DEVICE_FIELDS={
     doorbell:role('门铃','safety','bell-outline',/门铃|doorbell/i,['binary_sensor','sensor','event']),
     event:role('最近开门','event','key-outline',/开锁事件|开门事件|unlock.*event|last.*unlock/i,['sensor','event']),
     snapshot:role('猫眼抓拍','media','camera-outline',/截图|抓拍|snapshot|capture|猫眼/i,['camera','image']),
+    unlock:role('解锁实体','actions','lock-open-outline',/(?:^|\s)(?:远程解锁|远程开锁|解锁|开锁|(?:remote[ _-]+)?unlock)$/i,['lock','button','input_button','script'],{manual:true}),
     temporary_code:role('生成临时密码','actions','key-plus',/临时密码|temporary.*(?:code|password)/i,[...triggerDomains,'sensor','text','input_text']),
     authorizations:role('授权列表','actions','account-key-outline',/授权|authori[sz]|access.*list/i,[...triggerDomains,'sensor','select']),
   },
@@ -172,6 +173,7 @@ for(const [room,name] of vacuumRooms){
 function detectDeviceBindings(hass,kind,ids){
   const features={};
   for(const [key,field] of Object.entries(DEVICE_FIELDS[kind]||{})){
+    if(field.manual)continue;
     const matches=ids.filter(id=>{
       const text=`${id.split('.')[1]} ${hass.states?.[id]?.attributes?.friendly_name||''}`;
       return field.domains.includes(id.split('.')[0])&&field.match.test(text)&&!field.exclude?.test(text)&&!(field.roomExclude&&roomText.test(text));
@@ -202,6 +204,8 @@ const DEVICES = {
   vacuum: ['扫地机器人','mdi:robot-vacuum','blue'], camera: ['摄像头','mdi:cctv','blue'],
 };
 const ONVIF_PTZ_MODES = {ContinuousMove:'连续移动（点按）',RelativeMove:'相对移动',off:'关闭'};
+const DEFAULT_SNAPSHOT_LIMIT=30;
+const MAX_SNAPSHOT_LIMIT=500;
 const DOMAIN = id => String(id || '').split('.')[0];
 const clamp = (value,min,max) => Math.min(max,Math.max(min,value));
 const number = value => value === null || value === undefined || (typeof value === 'string' && !value.trim()) || typeof value === 'boolean' || !['number','string'].includes(typeof value) || !Number.isFinite(Number(value)) ? null : Number(value);
@@ -221,6 +225,7 @@ function validateConfig(config) {
   if (!['light','dark','auto'].includes(c.theme)) throw new Error('theme 必须为 light、dark 或 auto。');
   if (c.accent && !['blue','warm'].includes(c.accent)) throw new Error('accent 必须为 blue 或 warm。');
   if(c.onvif_ptz!=null&&(typeof c.onvif_ptz!=='string'||!Object.hasOwn(ONVIF_PTZ_MODES,c.onvif_ptz)))throw new Error('onvif_ptz 必须为 ContinuousMove、RelativeMove 或 off。');
+  if(c.snapshot_limit!=null&&(!Number.isInteger(c.snapshot_limit)||c.snapshot_limit<1||c.snapshot_limit>MAX_SNAPSHOT_LIMIT))throw new Error(`snapshot_limit 必须为 1–${MAX_SNAPSHOT_LIMIT} 的整数。`);
   if(c.washer!=null){
     if(typeof c.washer!=='object'||Array.isArray(c.washer))throw new Error('washer 必须为实体绑定对象。');
     for(const [key,id] of Object.entries(c.washer))if(!Object.hasOwn(WASHER_FIELDS,key)||typeof id!=='string'||!entityPattern.test(id))throw new Error(`washer.${key} 不是有效的洗衣机实体绑定。`);
@@ -309,6 +314,22 @@ function autoPrimary(hass,c,state) {
   return {text:value === null ? (available(state) && ['on','off'].includes(state.state) ? (state.state==='on'?'ON':'OFF') : '—') : String(Number(value.toFixed(1))),unit,number:value,label,ratio};
 }
 
+function doorLockTarget(hass,c){
+  if(DOMAIN(c.entity)==='lock')return c.entity;
+  if(c.features?.unlock)return c.features.unlock;
+  const entries=Object.values(hass.entities||{});
+  const deviceId=entries.find(entry=>entry.entity_id===c.entity)?.device_id;
+  if(!deviceId)return null;
+  const related=entries.filter(entry=>entry.device_id===deviceId&&!entry.disabled_by);
+  const name=entry=>hass.states?.[entry.entity_id]?.attributes?.friendly_name||entry.name||entry.original_name||'';
+  const locks=related.filter(entry=>DOMAIN(entry.entity_id)==='lock'&&!/童锁|儿童锁|child[ _-]?lock|(?:control|panel|button)[ _-]?lock/i.test(entry.entity_id+' '+name(entry)));
+  if(locks.length)return locks.length===1?locks[0].entity_id:null;
+  const unlock=DEVICE_FIELDS.door_lock.unlock;
+  const buttons=related.filter(entry=>DOMAIN(entry.entity_id)==='button'&&
+    (unlock.match.test(String(name(entry)).trim())||/(?:^|[._])remote_unlock$/.test(entry.entity_id)));
+  return buttons.length===1?buttons[0].entity_id:null;
+}
+
 function capabilities(hass,c,state) {
   const a = state?.attributes || {}, domain = DOMAIN(c.entity);
   const allowed = actionAvailable(state) && hass?.connected !== false && !c.read_only;
@@ -366,8 +387,22 @@ function capabilities(hass,c,state) {
     if(buttons.length)caps.controls.push({id:'vacuum_actions',kind:'buttons',buttons});
     if(feature(state,32)&&Array.isArray(a.fan_speed_list)&&can('set_fan_speed'))caps.controls.push({id:'fan_speed',kind:'select',label:'吸力',options:a.fan_speed_list,value:a.fan_speed,service:'set_fan_speed'});
   }
-  if(domain==='lock'){
-    const buttons=[['lock','lock','上锁'],['unlock','unlock','解锁']].filter(([id,service])=>can(service)&&!a.code_format&&!(id==='unlock'&&state.state==='unlocked')&&!(id==='lock'&&state.state==='locked')).map(([id,service,label])=>({id,service,label}));
+  if(allowed&&(domain==='lock'||c.device==='door_lock')){
+    const entity=c.device==='door_lock'?doorLockTarget(hass,c):c.entity;
+    const target=hass.states?.[entity],targetDomain=DOMAIN(entity),buttons=[];
+    if(actionAvailable(target)){
+      if(targetDomain==='lock'){
+        if(target.attributes?.code_format){
+          if(c.device==='door_lock'&&hasService(hass,'lock','unlock'))caps.lockInfo=entity;
+        }else{
+          if(target.state!=='locked'&&hasService(hass,'lock','lock'))buttons.push({id:'lock',service:'lock',label:'上锁',entity});
+          if(target.state!=='unlocked'&&hasService(hass,'lock','unlock'))buttons.push({id:'unlock',service:'unlock',label:'解锁',entity});
+        }
+      }else{
+        const service=targetDomain==='script'?'turn_on':'press';
+        if(hasService(hass,targetDomain,service))buttons.push({id:'unlock',service,label:'解锁',entity});
+      }
+    }
     if(buttons.length)caps.controls.push({id:'lock_actions',kind:'buttons',buttons});
   }
   return caps;
@@ -410,12 +445,12 @@ function buildView(hass,c) {
 function commandFor(hass,c,id,input) {
   const state=hass?.states?.[c.entity],caps=capabilities(hass,c,state);
   if (!caps.allowed) throw new Error('当前实体不可操作。');
-  let service,data={};
+  let service,data={},targetEntity=c.entity;
   if(id==='power')service=caps.power;
   else {
     const control=caps.controls.find(x=>x.id===id);
     const button=caps.controls.flatMap(x=>x.buttons||[]).find(x=>x.id===id);
-    if(button){service=button.service;data={...(button.data||{})};}
+    if(button){service=button.service;data={...(button.data||{})};targetEntity=button.entity||c.entity;}
     else if(control){
       service=control.service;
       if(control.kind==='color'){
@@ -440,7 +475,7 @@ function commandFor(hass,c,id,input) {
     }
   }
   if(!service)throw new Error('设备不支持该操作。');
-  return {domain:caps.domain,service,data,target:{entity_id:c.entity},...(caps.domain==='lock'&&id==='unlock'?{confirmation:'确认解锁门锁？'}:{})};
+  return {domain:DOMAIN(targetEntity),service,data,target:{entity_id:targetEntity},...(id==='unlock'?{confirmation:'确认解锁门锁？'}:{})};
 }
 
 function auxiliaryCommand(hass,c,index) {
@@ -514,6 +549,7 @@ function washerView(hass,c,v) {
 
 const LIGHT_DEVICES=['wall_light','spotlight','downlight','pendant_light','led_strip','bathroom_mirror'];
 const COVER_DEVICES=['curtain','screen','projector_lift'];
+const ORVIBO_PASSWORD_CARD='orvibo-smart-control-temp-password-card';
 const ONVIF_PTZ_DIRECTIONS={ptz_up:{tilt:'UP'},ptz_down:{tilt:'DOWN'},ptz_left:{pan:'LEFT'},ptz_right:{pan:'RIGHT'}};
 const DOOR_EVENT_PLACEHOLDERS=new Set(['','无','none','null','unknown','unavailable']);
 
@@ -522,6 +558,60 @@ function doorEventLabel(item){
   if(DOOR_EVENT_PLACEHOLDERS.has(state.toLowerCase()))return '';
   const label=typeof item.attributes?.event_type==='string'?item.attributes.event_type.trim()||state:state;
   return DOOR_EVENT_PLACEHOLDERS.has(label.toLowerCase())?'':label;
+}
+
+function doorLockBattery(hass,c,online){
+  const refs=[
+    c.features?.battery&&{entity:c.features.battery},
+    hass.states?.[c.entity]?.attributes?.battery_level!=null&&{entity:c.entity,attribute:'battery_level',unit:'%'},
+    c.features?.lithium_battery&&{entity:c.features.lithium_battery},
+  ].filter(Boolean);
+  const readings=refs.map(ref=>readMetric(hass,ref));
+  const battery=readings.find(reading=>reading.valid)||readings[0];
+  return battery&&(!online?{...battery,text:'—',unit:''}:battery);
+}
+
+function orviboLockDevice(hass,c,v,service){
+  if(c.device!=='door_lock'||!v.online||!hass.callWS||!hasService(hass,'orvibo_smart_control',service))return '';
+  const entry=hass.entities?.[c.entity]||Object.values(hass.entities||{}).find(item=>item.entity_id===c.entity);
+  if(entry?.platform&&entry.platform!=='orvibo_smart_control')return '';
+  return entry?.device_id||c.device_id||'';
+}
+
+async function orviboLockScope(hass,deviceId,entityId){
+  const [entities,devices]=await Promise.all(['entity','device'].map(kind=>hass.callWS({type:`config/${kind}_registry/list`})));
+  const device=devices.find(item=>item.id===deviceId);
+  const identifier=device?.identifiers?.find(([domain,id])=>domain==='orvibo_smart_control'&&id)?.[1];
+  const scopedEntities=entities.filter(item=>item.device_id===deviceId&&item.platform==='orvibo_smart_control');
+  const entity=scopedEntities.find(item=>item.entity_id===entityId);
+  if(!identifier||!entity)throw new Error('未找到当前门锁的欧瑞博设备绑定。');
+  return {identifier:String(identifier),entryId:entity.config_entry_id,device,entities:scopedEntities};
+}
+
+async function orviboSnapshotRecords(hass,scope,limit){
+  const result=await hass.callWS({
+    type:'call_service',domain:'orvibo_smart_control',service:'list_events',return_response:true,
+    service_data:{device_id:scope.identifier,media_type:'image',limit,...(scope.entryId?{entry_id:scope.entryId}:{})},
+  });
+  if(result?.response?.error||!Array.isArray(result?.response?.events))throw new Error('无法读取本地抓拍列表。');
+  const captures=new Map();
+  for(const event of result.response.events){
+    if(event?.type!=='image'||String(event.device_id)!==scope.identifier||
+       typeof event.media_id!=='string'||!event.media_id.startsWith('media-source://orvibo_smart_control/archive/')||captures.has(event.media_id))continue;
+    captures.set(event.media_id,{id:event.media_id,time:number(event.time)});
+    if(captures.size===limit)break;
+  }
+  return [...captures.values()];
+}
+
+async function resolveOrviboSnapshot(hass,mediaId){
+  const result=await hass.callWS({type:'media_source/resolve_media',media_content_id:mediaId});
+  const prefix='/api/orvibo_smart_control/media/',localPrefix=hass.hassUrl?.(prefix);
+  if(typeof result?.url==='string'){
+    if(result.url.startsWith(prefix))return hass.hassUrl?.(result.url)||result.url;
+    if(localPrefix&&result.url.startsWith(localPrefix))return result.url;
+  }
+  throw new Error('抓拍图片地址无效。');
 }
 
 function onvifPtzAvailable(hass,c){
@@ -579,15 +669,20 @@ function devicePicture(hass,entity){
 }
 
 
-function deviceLayout(card,v,art,extras){
+function deviceLayout(card,v,art,extras,orviboDeviceId){
   const c=card._config,hass=card._hass,E=escapeHTML,d=deviceView(hass,c,v),f=d.fields;
   if(!['air_conditioner','refrigerator','temperature_humidity','door_lock','vacuum','camera',...LIGHT_DEVICES,...COVER_DEVICES].includes(c.device))return '';
+  const detail=card._detailLayout;
   const icon=name=>`<ha-icon icon="mdi:${name}" aria-hidden="true"></ha-icon>`;
   const chevron=icon('chevron-down');
   const main=hass.states?.[c.entity],attrs=main?.attributes||{};
   const statusText=v.online&&['refrigerator','temperature_humidity'].includes(c.device)?'在线':v.status;
   const status=`<span class="status ${!v.online||v.off?'neutral':''}">${E(statusText)}</span>`;
-  const hero=(className='')=>`<button class="hero device-art ${className} ${!v.online?'offline':v.off?'inactive':''}" data-info aria-label="查看${E(v.name)}详情">${['refrigerator','door_lock'].includes(c.device)?art.replace('viewBox="0 0 320 210"','viewBox="75 0 170 210"'):art}</button>`;
+  const hero=(className='')=>{
+    const classes=`hero device-art ${className} ${!v.online?'offline':v.off?'inactive':''}`;
+    const picture=['refrigerator','door_lock'].includes(c.device)?art.replace('viewBox="0 0 320 210"','viewBox="75 0 170 210"'):art;
+    return detail?`<div class="${classes}" aria-hidden="true">${picture}</div>`:`<button class="${classes}" data-info aria-label="查看${E(v.name)}详情">${picture}</button>`;
+  };
   const value=(metric,cls='')=>{const toggle=['ON','OFF'].includes(metric?.text);return `<strong class="device-value ${cls} ${toggle?'textual':''}">${E(toggle?v.status:metric?.text||'—')}<small>${E(metric?.unit||'')}</small></strong>`;};
   const controls=list=>list.map(control=>card._control(control)).join('');
   const tile=field=>{
@@ -596,47 +691,67 @@ function deviceLayout(card,v,art,extras){
     return `<button class="feature-tile ${field.on?'active':''} ${field.warning?'warning':''}" ${inspect?`data-info="${E(field.entity)}"`:`data-feature="${field.key}"`} ${!inspect&&(field.disabled||card._busy.has('feature-'+field.key))?'disabled':''} aria-label="${E(field.name+'：'+field.text+' '+field.unit)}">${icon(field.icon.replace('mdi:',''))}<span><span class="feature-name">${E(field.name)}</span><strong>${E(field.text)} <small>${E(field.unit)}</small></strong></span><span class="tile-trailing" aria-hidden="true">${toggle?icon(field.on?'toggle-switch':'toggle-switch-off-outline'):'›'}</span></button>`;
   };
   const tiles=fields=>fields.length?`<div class="feature-grid">${fields.map(tile).join('')}</div>`:'';
-  const section=(key,label,fields)=>fields.length?`<details class="device-details" data-device-section="${key}"><summary><span>${icon(key==='rooms'?'home-outline':'tune-variant')}${E(label)}</span>${key==='access'?chevron:'<span aria-hidden="true">⌄</span>'}</summary>${tiles(fields)}</details>`:'';
-  const more=(key,label,content)=>content?`<details class="device-details compact-details" data-device-section="${key}"><summary><span>${icon('tune-variant')}${E(label)}</span><span aria-hidden="true">⌄</span></summary><div class="detail-content">${content}</div></details>`:'';
+  const section=(key,label,fields)=>fields.length?`<details class="device-details" data-device-section="${key}"><summary><span>${icon(key==='rooms'?'home-outline':'tune-variant')}${E(label)}</span>${chevron}</summary>${tiles(fields)}</details>`:'';
+  const more=(key,label,content)=>content?`<details class="device-details compact-details" data-device-section="${key}"><summary><span>${icon('tune-variant')}${E(label)}</span>${chevron}</summary><div class="detail-content">${content}</div></details>`:'';
   const metric=(entity,attribute,name,unit)=>{
     const m=readMetric(hass,{entity,attribute,name,unit});return v.online?m:{...m,text:'—',unit:'',valid:false};
   };
-  const reading=(m,label,ico)=>`<button class="mini-reading" data-info="${E(m.entity)}">${icon(ico)}<span>${E(label)}<strong>${E(m.text)} <small>${E(m.unit)}</small></strong></span></button>`;
+  const reading=(m,label,ico)=>{
+    const content=`${icon(ico)}<span>${E(label)}<strong>${E(m.text)} <small>${E(m.unit)}</small></strong></span>`;
+    return detail&&m.entity===c.entity?`<div class="mini-reading">${content}</div>`:`<button class="mini-reading" data-info="${E(m.entity)}">${content}</button>`;
+  };
   const tempUnit=hass.config?.unit_system?.temperature||'°C';
-  const battery=f.battery||(attrs.battery_level!=null?metric(c.entity,'battery_level','电池电量','%'):null);
+  const isLock=c.device==='door_lock',isCamera=c.device==='camera';
+  const battery=isLock?doorLockBattery(hass,c,v.online):f.battery||(attrs.battery_level!=null?metric(c.entity,'battery_level','电池电量','%'):null);
+  const customReadout=attribute=>v.primary.number!==null&&(
+    c.primary_entity&&c.primary_entity!==c.entity||c.primary_attribute&&c.primary_attribute!==attribute
+  )?`<span class="device-note">${E(v.primary.label)} <strong>${E(v.primary.text+' '+v.primary.unit)}</strong></span>`:'';
   let body='';
   if(c.device==='air_conditioner'){
     const mode=v.caps.controls.find(x=>x.id==='mode');
+    const temperature=v.caps.controls.find(x=>x.id==='temperature');
     const indoor=f.indoor_temperature||(attrs.current_temperature!=null?metric(c.entity,'current_temperature','室内温度',tempUnit):null);
     const humidity=f.humidity||(attrs.current_humidity!=null?metric(c.entity,'current_humidity','相对湿度','%'):null);
-    const modes=mode?`<div class="mode-chips" aria-label="运行模式">${mode.options.map(option=>`<button data-command="mode" data-value="${E(option)}" aria-pressed="${option===mode.value}" ${card._busy.has('mode')?'disabled':''}>${icon(({cool:'snowflake',heat:'white-balance-sunny',auto:'autorenew',heat_cool:'autorenew',dry:'water-outline',fan_only:'weather-windy',off:'power'})[option]||'tune-variant')}<span>${E(({cool:'制冷',heat:'制热',auto:'自动',heat_cool:'自动',dry:'除湿',fan_only:'送风',off:'关闭'})[option]||option)}</span></button>`).join('')}</div>`:'';
+    const modes=mode?`<div class="mode-chips" role="group" aria-label="运行模式">${mode.options.map(option=>`<button data-command="mode" data-value="${E(option)}" aria-pressed="${option===mode.value}" ${card._busy.has('mode')?'disabled':''}>${icon(({cool:'snowflake',heat:'white-balance-sunny',auto:'autorenew',heat_cool:'autorenew',dry:'water-outline',fan_only:'weather-windy',off:'power'})[option]||'tune-variant')}<span>${E(({cool:'制冷',heat:'制热',auto:'自动',heat_cool:'自动',dry:'除湿',fan_only:'送风',off:'关闭'})[option]||option)}</span></button>`).join('')}</div>`:'';
     const otherControls=controls(v.caps.controls.filter(x=>!['temperature','mode'].includes(x.id)));
     const settings=tiles(d.groups('actions'))+section('settings','舒适与清洁',d.groups('settings'))+section('timers','定时设置',d.groups('timers'));
-    body=`<section class="device-overview climate-overview"><div><span class="device-kicker">${E(v.primary.label)}</span>${value(v.primary)}<span class="device-note">${E(v.summary)}</span></div>${hero()}</section>
-      <section class="control-surface">${controls(v.caps.controls.filter(x=>x.id==='temperature'))}${c.compact?'':modes+otherControls}</section>
-      <div class="environment-readings">${[indoor,humidity,f.outdoor_temperature].filter(Boolean).map((m,i)=>reading(m,m.name,['thermometer','water-outline','thermometer'][i])).join('')}</div>
+    const readings=[[indoor,'thermometer'],[humidity,'water-outline'],[f.outdoor_temperature,'thermometer']]
+      .filter(([metric])=>metric).map(([metric,icon])=>reading(metric,metric.name,icon)).join('');
+    const environment=readings?`<div class="environment-readings">${readings}</div>`:'';
+    const overview=`<section class="device-overview climate-overview"><div class="climate-target">
+      ${temperature?card._control(temperature)+customReadout('temperature'):`<span class="device-kicker">${E(v.primary.label)}</span>${value(v.primary)}`}
+      ${v.online&&!c.read_only&&v.summary!==v.status?`<span class="device-note">${E(v.summary)}</span>`:''}</div>${hero()}</section>`;
+    body=detail?`${overview}${environment}
+      <section class="climate-options">${modes}${otherControls}<slot name="more-info-extras"></slot></section>
+      ${more('climate-advanced','更多设备功能',settings)}`:
+      `${overview}${environment}
+      ${c.compact?'':`<section class="control-surface climate-controls">${modes}${otherControls}</section>`}
       ${c.compact?more('climate-settings','模式与更多设置',modes+otherControls+settings):settings}`;
   }else if(c.device==='refrigerator'){
     const zones=[f.fridge_temperature||{...v.primary,entity:c.primary_entity||c.entity,name:'冷藏室'},f.freezer_temperature||(v.secondary?{...v.secondary,name:'冷冻室'}:null),f.variable_temperature].filter(Boolean);
     body=`<section class="fridge-overview">${hero()}<div class="temperature-zones">${zones.map((m,i)=>`<button class="temperature-zone" data-info="${E(m.entity)}"><span>${icon(i===1?'snowflake':'thermometer')}${E(m.name)}</span>${value(v.online?m:{text:'—'})}</button>`).join('')}</div></section>
-      ${d.groups('settings').length?(c.compact?section('fridge-settings','温区与保鲜设置',d.groups('settings')):`<div class="section-caption">温区与保鲜设置</div>${tiles(d.groups('settings'))}`):''}
-      <div class="device-footnote">${icon('information-outline')}实测温度与设定温度分别显示</div>`;
+      ${d.groups('settings').length?(c.compact?section('fridge-settings','温区与保鲜设置',d.groups('settings')):`<div class="section-caption">温区与保鲜设置</div>${tiles(d.groups('settings'))}`):''}`;
   }else if(c.device==='temperature_humidity'){
     const temperature={...v.primary,entity:c.primary_entity||c.entity};
-    body=`<section class="sensor-readings"><button class="sensor-reading" data-info="${E(temperature.entity)}"><span class="device-kicker">${icon('thermometer')}温度</span>${value(temperature)}</button>${v.secondary?`<button class="sensor-reading" data-info="${E(v.secondary.entity)}"><span class="device-kicker">${icon('water-outline')}相对湿度</span>${value(v.online?v.secondary:{text:'—'})}</button>`:''}</section>
-      ${hero('sensor-art')}<div class="sensor-footer"><span>${battery?icon('battery-outline')+E(battery.text+' '+battery.unit):'环境实时读数'}</span><button data-info>查看历史 ${icon('chart-line')}</button></div>`;
+    body=`<section class="sensor-overview">
+      <div class="sensor-readings"><button class="sensor-reading" data-info="${E(temperature.entity)}"><span class="device-kicker">${icon('thermometer')}温度</span>${value(temperature)}</button>${v.secondary?`<button class="sensor-reading" data-info="${E(v.secondary.entity)}"><span class="device-kicker">${icon('water-outline')}相对湿度</span>${value(v.online?v.secondary:{text:'—'})}</button>`:''}</div>
+      ${hero('sensor-art')}</section>
+      ${battery||!detail?`<div class="sensor-footer">${battery?`<span>${icon('battery-outline')}${E(battery.text+' '+battery.unit)}</span>`:''}${detail?'':`<button data-info>查看历史 ${icon('chart-line')}</button>`}</div>`:''}`;
   }else if(LIGHT_DEVICES.includes(c.device)){
     const kelvin=v.caps.controls.find(x=>x.id==='color_temperature'),brightness=v.caps.controls.find(x=>x.id==='brightness');
     const brightnessPresets=brightness?`<div class="preset-row brightness-presets" aria-label="快捷亮度">${[25,50,75,100].map(n=>`<button data-command="brightness" data-value="${n}" aria-pressed="${brightness.value===n}" ${card._busy.has('brightness')?'disabled':''}>${n}%</button>`).join('')}</div>`:'';
     const temperaturePresets=kelvin?`<div class="temperature-presets" aria-label="快捷色温">${[kelvin.min,Math.max(kelvin.min,Math.min(kelvin.max,4000)),kelvin.max].filter((n,i,a)=>a.indexOf(n)===i).map((n,i)=>`<button data-command="color_temperature" data-value="${n}" aria-pressed="${Math.abs(kelvin.value-n)<50}" ${card._busy.has('color_temperature')?'disabled':''}><i style="--swatch:${['#f4be85','#efe6ce','#c6dff4'][i]}"></i><span>${['暖光','自然光','冷光'][i]}</span><small>${n} K</small></button>`).join('')}</div>`:'';
-    const advanced=controls(v.caps.controls.filter(x=>x.id!=='brightness'))+brightnessPresets+temperaturePresets;
-    body=`<section class="device-overview light-overview"><div><span class="device-kicker">${E(v.primary.label)}</span>${value(v.primary)}<span class="device-note">${v.off?'灯光已关闭':E(v.status)}</span></div>${hero()}</section>
-      ${v.caps.controls.length?`<section class="control-surface light-controls">${c.compact?controls(v.caps.controls.filter(x=>x.id==='brightness')):controls(v.caps.controls)+brightnessPresets+temperaturePresets}</section>${c.compact?more('light-settings','快捷亮度与灯光设置',advanced):''}`:''}`;
+    const colors=controls(v.caps.controls.filter(x=>x.id!=='brightness'));
+    const overview=`<section class="device-overview light-overview">${hero()}
+      <div class="light-level">${brightness?card._control(brightness)+(!c.compact?brightnessPresets:'')+customReadout('brightness'):v.primary.number!==null?`<span class="device-kicker">${E(v.primary.label)}</span>${value(v.primary)}`:''}</div></section>`;
+    body=overview+(c.compact?more('light-settings','快捷亮度与灯光设置',brightnessPresets+colors+temperaturePresets):
+      `<section class="control-surface light-controls">${colors}${temperaturePresets}</section>`);
   }else if(COVER_DEVICES.includes(c.device)){
     const position=v.caps.controls.find(x=>x.id==='position');
-    body=`<section class="cover-overview">${hero()}<div class="cover-readout"><span class="device-kicker">${E(v.primary.label)}</span>${value(v.primary)}<span class="device-note">${E(v.summary)}</span></div></section>
-      ${v.caps.controls.length?`<section class="control-surface cover-controls">${controls(v.caps.controls.filter(x=>x.kind==='buttons'))}${position?`<div class="position-control">${card._control(position)}${!c.compact?`<div class="preset-row" aria-label="快捷位置">${[0,25,75,100].map(n=>`<button data-command="position" data-value="${n}" aria-pressed="${position.value===n}" ${card._busy.has('position')?'disabled':''}>${n}%</button>`).join('')}</div>`:''}</div>`:''}</section>`:''}
-      ${!position&&v.primary.number===null?'<div class="device-footnote">行程未上报，按设备能力显示可用控制</div>':''}`;
+    const openPresets=position&&!c.compact?`<div class="preset-row" aria-label="快捷位置">${[0,25,75,100].map(n=>`<button data-command="position" data-value="${n}" aria-pressed="${position.value===n}" ${card._busy.has('position')?'disabled':''}>${n}%</button>`).join('')}</div>`:'';
+    body=`<section class="cover-overview">${hero()}
+      <div class="position-control">${position?card._control(position)+openPresets+customReadout('current_position'):v.primary.number!==null?`<span class="device-kicker">${E(v.primary.label)}</span>${value(v.primary)}`:''}</div></section>
+      <section class="control-surface cover-controls">${controls(v.caps.controls.filter(x=>x.kind==='buttons'))}</section>`;
   }else if(c.device==='vacuum'){
     const progress=f.progress||(c.progress_entity?metric(c.progress_entity,undefined,'清洁进度','%'):null),ratio=progress?.valid?number(progress.text):null;
     const readings=[f.cleaning_time,f.cleaned_area,f.current_room].filter(Boolean);
@@ -644,60 +759,80 @@ function deviceLayout(card,v,art,extras){
     const advancedControls=v.caps.controls.map(x=>x.kind==='buttons'?{...x,buttons:x.buttons.filter(b=>!['start','pause','return_home'].includes(b.id))}:x).filter(x=>x.kind!=='buttons'||x.buttons.length);
     const settings=tiles(d.groups('actions'))+section('station','基站与任务状态',d.groups('station'))+section('settings','更多清洁设置',d.groups('settings').filter(x=>!['cleaning_mode','suction','wetness'].includes(x.key)))+section('rooms','分房间清洁',d.groups('rooms'));
     const quickSettings=tiles(d.groups('settings').filter(x=>['cleaning_mode','suction','wetness'].includes(x.key)));
-    body=`<section class="device-overview vacuum-overview"><div><span class="device-kicker">全屋清洁</span><strong class="device-state">${E(v.status)}</strong>${battery?`<span class="device-note">${icon('battery-outline')}${E(battery.text+' '+battery.unit)}</span>`:''}</div>${hero()}</section>
-      ${ratio!==null?`<div class="cleaning-progress"><div class="control-label"><span>清洁进度</span><output>${E(progress.text)}%</output></div><div class="device-progress" role="progressbar" aria-label="清洁进度" aria-valuenow="${Math.max(0,Math.min(100,ratio))}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(0,Math.min(100,ratio))}%"></span></div></div>`:''}
+    const progressMarkup=ratio!==null?`<div class="cleaning-progress"><div class="control-label"><span>清洁进度</span><output>${E(progress.text)}%</output></div><div class="device-progress" role="progressbar" aria-label="清洁进度" aria-valuenow="${Math.max(0,Math.min(100,ratio))}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(0,Math.min(100,ratio))}%"></span></div></div>`:'';
+    body=`<section class="device-overview vacuum-overview"><div><strong class="device-state">${E(v.status)}</strong>${battery?`<span class="device-note">${icon('battery-outline')}${E(battery.text+' '+battery.unit)}</span>`:''}${progressMarkup}</div>${hero()}</section>
       ${readings.length?`<div class="environment-readings">${readings.map(m=>reading(m,m.name,m.key==='current_room'?'home-outline':m.key==='cleaned_area'?'ruler-square':'timer-outline')).join('')}</div>`:''}
       <section class="control-surface vacuum-controls">${controls(c.compact?primaryControls:v.caps.controls)}${c.compact?'':quickSettings}</section>
       ${c.compact?more('vacuum-settings','清洁与基站设置',controls(advancedControls)+quickSettings+settings):settings}`;
   }else if(c.device==='door_lock'){
     const locked=v.online&&['locked','已上锁'].includes(main?.state);
     const unsafe=v.online&&(['unlocked','jammed','未上锁'].includes(main?.state)||f.tamper?.warning||f.door?.warning);
+    const tone=unsafe?'warning':locked?'secure':'';
     const event=f.event,picture=v.online&&f.snapshot?devicePicture(hass,f.snapshot.entity):'';
+    const archive=card._snapshotArchive,snapshots=archive?.items||[];
+    const snapshotStrip=snapshots.length?`<div class="snapshot-strip" aria-label="本地抓拍记录">${snapshots.map((item,index)=>{
+      const time=item.time===null?'':formatDeviceTime(item.time*1000);
+      const label=`查看第 ${index+1} 张抓拍${time?' · '+time:''}`;
+      return `<button class="snapshot-thumb" data-archive-snapshot="${E(item.id)}" aria-label="${E(label)}"><span class="snapshot-thumb-image">${icon('camera-outline')}<img data-archive-image="${E(item.id)}" alt="" loading="lazy"></span><time>${E(time||'时间未知')}</time></button>`;
+    }).join('')}</div>`:'';
     const history=card._history,items=history?.items||[];
     const currentEvent=event?.valid?hass.states[event.entity]:null;
     const currentLabel=doorEventLabel(currentEvent);
-    const recent=currentLabel?currentEvent:v.online?items[0]:null;
+    const lastEvent=card._lastDoorEvent,historyEvent=items[0];
+    const timeOf=item=>Date.parse(item?.last_changed||item?.last_updated);
+    const fallbackEvent=!historyEvent||timeOf(lastEvent)>=timeOf(historyEvent)?lastEvent:historyEvent;
+    const recent=v.online?(currentLabel?currentEvent:fallbackEvent):null;
     const recentLabel=currentLabel&&DOMAIN(event.entity)==='sensor'?event.text:doorEventLabel(recent);
     const recentTime=recent?formatDeviceTime(recent.last_changed||recent.last_updated):'';
     const safety=[f.door,f.tamper].filter(Boolean);
-    const lockControls=controls(v.caps.controls);
+    const lockControls=v.caps.lockInfo?`<div class="button-row"><button data-info="${E(v.caps.lockInfo)}">解锁</button></div>`:controls(v.caps.controls)||
+      `<div class="button-row"><button class="lock-unavailable" aria-label="解锁" aria-describedby="lock-unavailable-note" disabled>解锁<small id="lock-unavailable-note">${c.read_only?'只读模式':!v.online?'设备离线':'无可用的远程解锁入口'}</small></button></div>`;
+    const accessTiles=tiles([f.temporary_code,f.authorizations].filter(Boolean));
+    const accessMessage=card._orviboAccess?.deviceId===orviboDeviceId&&card._orviboAccess?.error||'正在加载欧瑞博授权面板…';
+    const accessContent=accessTiles||(orviboDeviceId?
+      `<slot name="orvibo-lock-access" data-device-id="${E(orviboDeviceId)}"><p class="lock-access-note">${E(accessMessage)}</p></slot>`:
+      `<p class="lock-access-note">${c.read_only?'只读模式':!v.online?'设备离线':'未绑定临时密码或授权列表实体'}</p>`);
     const doorbell=f.doorbell;
     const doorbellControl=doorbell?`<button class="lock-doorbell" data-info="${E(doorbell.entity)}">${icon('bell-outline')}<span>${E(doorbell.name)}<small>${E(doorbell.text+(doorbell.unit?' '+doorbell.unit:''))}</small></span></button>`:'';
-    body=`<section class="lock-summary ${unsafe?'warning':locked?'secure':''}">${icon(locked||!v.online?'lock-outline':'lock-open-outline')}<div><strong class="device-state">${E(v.status)}</strong>${safety.length?`<div class="lock-safety">${safety.map(m=>`<button data-info="${E(m.entity)}" aria-label="${E(m.name+'：'+m.text)}">${icon(m.icon.replace('mdi:',''))}${E(m.text)}</button>`).join('')}</div>`:''}</div></section>
-      ${c.compact?'':hero('lock-art')}${lockControls||doorbellControl?`<div class="lock-controls">${lockControls?`<div class="lock-actions">${lockControls}</div>`:''}${doorbellControl}</div>`:''}
-      ${event?`<button class="recent-event" data-info="${E(event.entity)}"><span class="recent-event-icon">${icon('door-closed')}</span><span class="feature-name">最近开门<strong>${E(recentLabel||'—')}</strong>${recentTime?`<span class="event-date">${E(recentTime)}</span>`:''}</span></button>
+    body=`<div class="lock-overview ${tone}"><section class="lock-summary ${tone}">${icon(locked||!v.online?'lock-outline':'lock-open-outline')}<div><strong class="device-state">${E(v.status)}</strong>${safety.length?`<div class="lock-safety">${safety.map(m=>`<button data-info="${E(m.entity)}" aria-label="${E(m.name+'：'+m.text)}">${icon(m.icon.replace('mdi:',''))}${E(m.text)}</button>`).join('')}</div>`:''}</div>${detail||!c.compact?hero('lock-art'):''}</section>
+      <div class="lock-controls"><div class="lock-actions">${lockControls}</div>${doorbellControl}</div></div>
+      ${event?`<button class="recent-event" data-info="${E(event.entity)}"><span class="recent-event-icon">${icon('door-closed')}</span><span class="feature-name">最近开门<strong>${E(recentLabel||'—')}</strong><span class="event-date">${E(recentTime)}</span></span></button>
       <div class="history-heading"><button data-history aria-expanded="${!!card._historyOpen}">${icon('history')}<span>开门记录</span>${history&&!history.loading&&!history.error?`<span class="history-count">${items.length}</span>`:''}${chevron}</button><button data-history-refresh aria-label="刷新开门记录" title="刷新开门记录">${icon('refresh')}</button></div>
-      ${card._historyOpen?`<div class="history-list" aria-live="polite">${history?.loading?'<p>正在读取记录…</p>':history?.error?`<p>${E(history.error)}</p><button data-info="${E(event.entity)}">查看 HA 历史 ›</button>`:items.length?items.map(item=>`<div class="history-item">${icon('key-outline')}<span><strong>${E(doorEventLabel(item))}</strong><time>${E(formatDeviceTime(item.last_changed||item.last_updated))}</time></span></div>`).join(''):'<p>近 7 天没有可用记录</p>'}</div>`:''}`:''}
-      ${f.snapshot?`<section class="lock-snapshot"><div class="section-caption">${icon('camera-outline')}猫眼抓拍</div><button class="snapshot-button" data-info="${E(f.snapshot.entity)}">${picture?`<img data-device-picture src="${E(picture)}" alt="猫眼最新抓拍" loading="lazy">`:`<span class="media-unavailable">${icon('camera-outline')}${v.online?'查看最新抓拍':'设备离线'}</span>`}</button></section>`:''}
-      ${tiles([f.lithium_battery].filter(Boolean))}${section('access','高级功能',d.groups('actions'))}`;
+      ${card._historyOpen?`<div class="history-list" aria-live="polite" aria-busy="${!!history?.loading}">${history?.error?`<p>${E(history.error)}</p><button data-info="${E(event.entity)}">查看 HA 历史 ›</button>`:items.length?items.map(item=>`<div class="history-item">${icon('key-outline')}<span><strong>${E(doorEventLabel(item))}</strong><time>${E(formatDeviceTime(item.last_changed||item.last_updated))}</time></span></div>`).join(''):history?.loading?'<p>正在读取记录…</p>':'<p>近 7 天没有可用记录</p>'}</div>`:''}`:''}
+      ${f.snapshot||archive?`<section class="lock-snapshot"><div class="snapshot-heading"><div class="section-caption">${icon('camera-outline')}猫眼抓拍${snapshots.length?`<span class="history-count">${snapshots.length}</span>`:''}</div>${archive?`<button class="snapshot-refresh" data-snapshot-refresh aria-label="刷新抓拍" title="刷新抓拍" aria-busy="${archive.loading}">${icon('refresh')}</button>`:''}</div><button class="snapshot-button" data-snapshot ${picture?'':'disabled'}>${picture?`<img data-device-picture src="${E(picture)}" alt="猫眼最新抓拍" loading="lazy">`:`<span class="media-unavailable">${icon('camera-outline')}${v.online?'暂无抓拍':'设备离线'}</span>`}</button>
+        ${snapshotStrip}${archive?.error||archive&&!snapshots.length?`<p class="snapshot-status" role="status">${E(archive.error||(archive.loading?'正在读取本地抓拍…':'暂无本地抓拍记录'))}</p>`:''}</section>`:''}
+      <details class="device-details" data-device-section="access"><summary><span>${icon('tune-variant')}高级功能</span>${chevron}</summary>${accessContent}</details>`;
   }else if(c.device==='camera'){
     const live=card._live&&v.online,liveLabel=live?'暂停实时画面':'播放实时画面';
     const picture=!live&&v.online?devicePicture(hass,c.entity):'',ptz=live?d.groups('ptz'):[];
+    const cameraSettings=tiles(d.groups('settings'));
     const preview=live?'<div data-stream-host><slot name="camera-stream"></slot></div>':picture?
       `<img data-device-picture src="${E(picture)}" alt="${E(v.name)}预览">`:
       '<span class="media-unavailable">画面暂不可用</span>';
     body=`<section class="camera-preview" ${live?'data-playing':''}>
       <div class="camera-frame">${preview}</div>
-      ${live?'<span class="status">实时预览</span>':status}
+      <div class="camera-feedback">
+        ${card._busy.size?'<span class="busy" role="status">正在发送操作…</span>':''}
+        ${live?'<span class="status">实时预览</span>':status}
+      </div>
       ${v.online?`<button class="camera-live" data-live aria-label="${liveLabel}" title="${liveLabel}">${icon(live?'pause':'play')}</button>`:''}
     </section>
-      ${ptz.length?`<section class="ptz-section"><div><span class="section-caption">云台控制</span><p class="device-note">点按调整镜头方向</p></div><div class="ptz-pad">${['ptz_up','ptz_left','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>`<button style="grid-area:${key.replace('ptz_','')}" data-feature="${key}" aria-label="${E(f[key].name)}" ${f[key].disabled||card._busy.has('camera-ptz')?'disabled':''}>${icon(f[key].icon.replace('mdi:',''))}</button>`).join('')}</div></section>`:''}
-      ${tiles(d.groups('settings'))}${section('playback','录像回放',d.groups('playback'))}`;
+      ${ptz.length?`<section class="ptz-section"><div><span class="section-caption">云台控制</span><p class="device-note">点按调整镜头方向</p></div><div class="ptz-pad">${['ptz_up','ptz_left','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>`<button style="grid-area:${key.replace('ptz_','')}" data-feature="${key}" aria-label="${E(f[key].name)}" ${f[key].disabled||card._ptzLocked?'disabled':''}>${icon(f[key].icon.replace('mdi:',''))}</button>`).join('')}</div></section>`:''}
+      ${cameraSettings?`<div class="camera-controls">${cameraSettings}</div>`:''}${section('playback','录像回放',d.groups('playback'))}`;
   }
   const customMetrics=c.metrics&&c.show_stats?v.metrics:[];
   const alerts=Object.values(f).filter(field=>field.warning);
-  const isLock=c.device==='door_lock',isCamera=c.device==='camera';
-  return `<ha-card class="device-card ${E(c.device)}-card" style="--accent:var(--soft-${v.accent});--device-action:${v.accent==='warm'?'#925d22':'#286fc4'}" aria-label="${E(v.name)}">
+  return `<ha-card class="device-card ${detail?'':'dashboard-card'} ${E(c.device)}-card" style="--accent:var(--soft-${v.accent});--device-action:${v.accent==='warm'?'#925d22':'#286fc4'}" aria-label="${E(v.name)}">
     <header class="header device-header"><div class="identity"><div class="room">${E(v.room)}</div>${isCamera?`<div class="name">${E(v.name)}</div>`:`<button class="name" data-info>${E(v.name)}</button>`}</div>
       ${isLock&&battery?`<button class="battery-badge" data-info="${E(battery.entity)}">${icon('battery-outline')}<span><small>电池电量</small><strong>${E(battery.text+battery.unit)}</strong></span></button>`:''}
-      ${!isLock&&!isCamera?status:''}
-      ${v.caps.power?`<button class="icon-button" data-command="power" aria-label="${v.off?'开启':'关闭'}" ${card._busy.has('power')?'disabled':''}>${icon('power')}</button>`:''}
+      ${!isLock&&!isCamera&&c.device!=='vacuum'?status:''}
+      ${v.caps.power?card._powerButton(v):''}
       ${card._detailsButton(isCamera?'查看录像与设备详情':undefined)}</header>
     ${alerts.length?`<div class="device-alert" role="alert">${icon('alert-circle-outline')}${E(alerts.map(x=>x.name+' · '+x.text).join('，'))}</div>`:''}
     ${body}${extras?`<div class="extra device-extras">${extras}</div>`:''}
     ${v.power?`<div class="power-reading"><span>当前功率</span><strong>${E(v.online?v.power.text:'—')} ${E(v.online?v.power.unit:'')}</strong></div>`:''}
     ${customMetrics.length?`<div class="stats device-stats"><div class="stats-title">设备概览</div><div class="metric-grid" style="--metrics:${customMetrics.length}">${customMetrics.map(m=>`<div class="metric"><span class="metric-label">${E(m.name)}</span><span class="metric-value">${E(v.online?m.text:'—')} <small>${E(v.online?m.unit:'')}</small></span></div>`).join('')}</div></div>`:''}
-    ${card._busy.size?'<div class="busy" role="status">正在发送操作…</div>':''}${card._error?`<div class="error" role="alert">${E(card._error)}</div>`:''}
+    ${!isCamera&&card._busy.size?'<div class="busy" role="status">正在发送操作…</div>':''}${card._error?`<div class="error" role="alert">${E(card._error)}</div>`:''}
   </ha-card>`;
 }
 
@@ -788,6 +923,37 @@ button,select,input{font:inherit;color:inherit}button,select{border:1px solid va
 .generic-overview>div{min-width:0}.generic-kicker,.generic-state{display:block;font-size:11px;line-height:1.7;color:var(--soft-muted)}.generic-value{display:block;font-size:44px;line-height:1.4;font-weight:650;letter-spacing:-1.5px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.generic-value small{font-size:14px;font-weight:450;letter-spacing:0;margin-left:4px;color:var(--soft-muted)}.generic-value.textual{font-size:25px;letter-spacing:0}.generic-overview .hero{height:140px;padding:0}.generic-card .panel{display:block;padding:16px;border-radius:20px;box-shadow:var(--soft-shadow)}.generic-card .panel>.extra{margin-top:12px}.generic-card .controls:empty{display:none}.generic-card .main-title{font-size:15px}.generic-card .stats{padding:15px 0 0;box-shadow:none;border:0;background:transparent}
 .generic-progress{margin:0 0 18px}.generic-progress-track{height:6px;border-radius:6px;background:var(--soft-line);overflow:hidden}.generic-progress-track>span{display:block;height:100%;background:var(--accent);border-radius:6px}
 .availability-note{display:flex;align-items:center;gap:7px;font-size:11px;line-height:1.6;color:var(--soft-muted);background:var(--soft-panel);border:1px solid var(--soft-line);border-radius:12px;padding:10px 12px;margin-top:16px}.availability-note ha-icon{--mdc-icon-size:18px;flex-shrink:0}.availability-note.unavailable{color:#99632c;background:#fbf2e6;border-color:#edd8b9}:host([dark]) .availability-note.unavailable{color:#f1c995;background:#483a29;border-color:#685134}
+.dashboard-card .header .icon-button{border-radius:12px;border-color:transparent;background:transparent;box-shadow:none;color:var(--soft-muted)}
+.dashboard-card .header .icon-button:hover:not(:disabled){background:var(--soft-panel);color:var(--accent)}
+.dashboard-card .header .card-power{border-color:var(--soft-line);color:var(--soft-blue)}
+.dashboard-card .header .card-power.is-on{background:var(--soft-blue);border-color:var(--soft-blue);color:var(--soft-bg)}
+.dashboard-card .header .card-power.is-on:hover:not(:disabled){background:color-mix(in srgb,var(--soft-blue),var(--soft-text) 15%);color:var(--soft-bg)}
+.dashboard-card .header .status{letter-spacing:0;line-height:1.35}
+.dashboard-card :is(.device-overview,.cover-overview,.fridge-overview,.washer-overview,.generic-overview,.sensor-overview){
+  background:linear-gradient(120deg,color-mix(in srgb,var(--overview-color,var(--accent)),var(--soft-bg) 88%),var(--soft-bg));
+  border:1px solid color-mix(in srgb,var(--overview-color,var(--accent)),var(--soft-line) 90%);
+}
+.dashboard-card .hero{background:none}
+.dashboard-card .hero:hover:not(:disabled){background:radial-gradient(ellipse,color-mix(in srgb,var(--soft-panel),transparent 32%),transparent 70%)}
+.card-main-control .control-label,.climate-target .control-label{font-size:11px;line-height:1.35}
+.card-main-control:has(.stepper) .control-label,.climate-target:has(.stepper) .control-label{margin-bottom:3px}
+:is(.card-main-control,.climate-target) .stepper{display:grid;grid-template-columns:repeat(2,44px);gap:6px;width:max-content;max-width:100%}
+:is(.card-main-control,.climate-target) .stepper output{grid-area:1/1/2/3;text-align:start;font-size:clamp(24px,9cqi,42px);font-weight:680;line-height:1.14;letter-spacing:-.04em}
+:is(.card-main-control,.climate-target) .stepper button{min-width:44px;padding:0;box-shadow:none;border-color:var(--soft-line)}
+.card-main-control .control-label output{font-size:20px;line-height:1.05;font-variant-numeric:tabular-nums}
+.generic-card .panel{background:transparent;border:0;padding:0;box-shadow:none}
+.generic-card .panel>.controls,.generic-card .panel>.extra{margin-top:0}
+.generic-card .panel>.controls+.extra{margin-top:10px}
+.generic-card .extra button{min-height:44px;font-size:12px}
+.generic-card .metric-summary{padding:10px 0 0;border-top:1px solid var(--soft-line);border-radius:0}
+.generic-reading{display:flex;justify-content:space-between;gap:8px;margin:9px 0 0;color:var(--soft-muted);font-size:11px;overflow-wrap:anywhere}
+.generic-reading strong{color:var(--soft-text);text-align:end;font-variant-numeric:tabular-nums}
+.generic-card .generic-overview:has(.card-main-control){grid-template-columns:minmax(0,1fr) minmax(0,37%)}
+input[type=range]:not(.color-temperature)::-webkit-slider-runnable-track{
+  background:linear-gradient(var(--range-direction,to right),var(--accent) 0 var(--range-progress,0%),var(--soft-line) var(--range-progress,0%) 100%);
+}
+input[type=range]:not(.color-temperature)::-moz-range-progress{background:var(--accent);height:6px;border-radius:5px}
+:host(:dir(rtl)){--range-direction:to left}
 @container(max-width:340px){ha-card{padding:14px}.header{gap:7px}.header>.device-icon{display:none}.generic-overview{padding:12px;min-height:155px;margin:16px 0}.generic-value{font-size:38px}.generic-overview .hero{height:130px}.name{font-size:16px}.hero{height:180px;padding:0 5px}.panel{grid-template-columns:74px minmax(0,1fr);padding:14px 10px;gap:10px}.status{font-size:9px;padding:5px 6px;max-width:67px}.stats{padding:12px 10px}.metric-grid{gap:6px}.metric{padding-left:6px}.metric-value{font-size:12px}}
 @container(max-width:260px){.panel{grid-template-columns:1fr}.main-info{text-align:center}.status{display:none}.generic-overview{grid-template-columns:minmax(0,1fr) minmax(0,44%);gap:2px;padding:10px}.generic-value{font-size:32px}.generic-value.textual{font-size:22px}.generic-overview .hero{height:120px}.hero{height:155px}.metric-grid{grid-template-columns:1fr}.metric{border:0;padding:0}.metric-value{margin-top:2px}}
 @media(prefers-reduced-motion:reduce){*,*:before{transition:none!important}}
@@ -804,7 +970,7 @@ const WASHER_CSS = `
 .washer-card:before{display:none}.washer-card button{min-height:44px}.washer-card .header{gap:10px}.washer-card .name{font-size:20px;min-height:28px;letter-spacing:.2px}.washer-card .room{color:var(--washer-muted);font-size:11px;margin:0 0 4px}.washer-card .status{font-size:11px;max-width:100px;padding:6px 9px}
 .washer-overview{margin-top:18px;padding:16px 18px 18px;border:1px solid var(--soft-edge);border-radius:20px;background:color-mix(in srgb,var(--accent),var(--soft-bg) 94%);box-shadow:none}
 .washer-label{display:block;font-size:11px;line-height:1.6;font-weight:400;color:var(--washer-muted)}.washer-program{display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;border:0;background:transparent;padding:0}.washer-program strong{display:block;font-size:18px;font-weight:650;margin-top:2px;overflow-wrap:anywhere}.washer-chevron{color:var(--washer-muted);font-size:19px;flex-shrink:0}
-.washer-hero-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:8px;margin:2px -5px 5px}.washer-card .hero{height:156px;padding:0;background:radial-gradient(ellipse,#90b9e526,transparent 70%)}.washer-card .hero svg{height:100%;width:100%}.washer-countdown{min-width:0;padding-left:5px}.washer-time{font:650 52px/1.15 var(--primary-font-family,"Microsoft YaHei",system-ui,sans-serif);letter-spacing:-2px;margin-top:4px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.washer-time.long{font-size:30px;letter-spacing:-1px}.washer-time>span{display:inline-block;font-size:12px;font-weight:400;letter-spacing:0;margin-left:5px;color:var(--washer-muted)}.washer-time-note{display:block;font-size:10px;color:var(--washer-muted);margin-top:7px;line-height:1.5}
+.washer-hero-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:8px;margin:2px -5px 5px}.washer-card .hero{height:156px;padding:0;background:radial-gradient(ellipse,#90b9e526,transparent 70%)}.washer-card .hero svg{height:100%;width:100%}.washer-countdown{min-width:0;padding-left:5px}.washer-time{font:650 52px/1.15 var(--primary-font-family,"Microsoft YaHei",system-ui,sans-serif);letter-spacing:-2px;margin-top:4px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.washer-time.long{font-size:30px;letter-spacing:-1px}.washer-time>span{display:inline-block;font-size:12px;font-weight:400;letter-spacing:0;margin-left:5px;color:var(--washer-muted)}
 .washer-progress-label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11px;color:var(--washer-muted);line-height:1.5}.washer-progress-label>span:first-child{display:flex;align-items:center;gap:5px;overflow-wrap:anywhere}.washer-progress-label ha-icon{--mdc-icon-size:16px}.washer-progress-label>span:last-child{font-variant-numeric:tabular-nums;color:var(--soft-text)}.washer-progress{height:5px;border-radius:5px;background:var(--soft-line);margin-top:9px;overflow:hidden}.washer-progress>span{display:block;height:100%;border-radius:5px;background:var(--accent);transition:width .2s}
 .washer-quick{display:grid;grid-template-columns:repeat(var(--washer-columns,3),minmax(0,1fr));margin:17px 0;gap:8px}.washer-setting{display:flex;align-items:center;gap:9px;text-align:left;min-width:0;border:0;background:transparent;padding:10px}.washer-setting>span:not(.washer-chevron){flex:1;min-width:0}.washer-setting strong{display:block;font-size:14px;font-weight:600;line-height:1.6;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.washer-setting strong small{font-size:10px;font-weight:400;color:var(--washer-muted)}.washer-setting ha-icon{--mdc-icon-size:18px;color:var(--accent);flex-shrink:0}.washer-quick .washer-setting{display:flex;flex-direction:column;align-items:center;gap:5px;border:1px solid var(--soft-edge);background:color-mix(in srgb,var(--soft-panel),transparent 15%);padding:11px 3px;text-align:center;border-radius:14px}.washer-quick .washer-chevron{display:none}.washer-quick .washer-setting strong{font-size:15px;margin-top:1px}.washer-quick .washer-label{font-size:10px}
 .washer-actions{display:flex;gap:9px;margin-top:16px}.washer-actions:empty{display:none}.washer-actions button{display:flex;align-items:center;justify-content:center;gap:7px;flex:1;min-width:0;font-size:12px;font-weight:600;min-height:46px;border-radius:13px;border-color:var(--soft-edge)}.washer-actions ha-icon{--mdc-icon-size:19px}.washer-actions .washer-start{flex:1.5;background:var(--washer-action);color:#fff;border-color:transparent;box-shadow:0 4px 12px color-mix(in srgb,var(--accent),transparent 80%)}.washer-actions .washer-start:hover:not(:disabled){background:color-mix(in srgb,var(--washer-action),#102845 12%)}.washer-extras{margin-top:9px}
@@ -813,6 +979,11 @@ const WASHER_CSS = `
 .washer-usage{padding-top:14px}.washer-usage>.washer-label{font-size:10px;margin-bottom:10px;letter-spacing:.5px}.washer-usage .metric-grid{gap:8px}.washer-usage .metric-label{font-size:10px;color:var(--washer-muted)}.washer-usage .metric-value{font-size:16px;margin-top:4px;font-variant-numeric:tabular-nums}.washer-usage .metric-unit{color:var(--washer-muted)}
 @container(max-width:340px){.washer-card{padding:16px}.washer-card .name{font-size:18px}.washer-card .header{gap:6px}.washer-card .status{font-size:10px;padding:5px 7px;max-width:82px}.washer-overview{padding:14px;margin-top:14px}.washer-card .hero{height:140px}.washer-time{font-size:44px}.washer-time>span{font-size:10px}.washer-quick{gap:6px;margin:13px 0}.washer-quick .washer-setting strong{font-size:13px}.washer-safety{column-gap:9px}.washer-setting-grid .washer-setting{gap:6px;padding:9px 6px}.washer-usage .metric-value{font-size:14px}}
 @container(max-width:260px){.washer-card{padding:12px}.washer-card .status{display:flex;max-width:70px;font-size:9px}.washer-card .hero{height:120px}.washer-time{font-size:34px}.washer-program strong{font-size:16px}.washer-overview{padding:12px}.washer-quick .washer-setting strong{font-size:12px}.washer-actions{flex-direction:column}.washer-setting-grid{grid-template-columns:1fr}.washer-usage .metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.washer-time.long{font-size:24px}}
+.washer-countdown{padding-inline-start:0}
+.washer-hero-row{margin:0;grid-template-columns:minmax(0,1fr) minmax(0,42%)}
+.washer-program{gap:3px;margin-bottom:3px;width:max-content;max-width:100%;min-height:44px;border-radius:8px}
+.washer-program .washer-chevron{margin-inline-start:4px}
+.washer-progress-label{margin-top:6px}
 `;
 
 const DEVICE_CSS=`
@@ -824,7 +995,7 @@ const DEVICE_CSS=`
 .device-details{border-top:1px solid var(--soft-line);margin-top:18px;padding-top:2px}.device-details summary{padding-inline:12px;border-radius:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px;min-height:48px;cursor:pointer;list-style:none;font-weight:550}.device-details summary::-webkit-details-marker{display:none}.device-details summary>span:first-child{display:flex;align-items:center;gap:8px}.device-details summary ha-icon{--mdc-icon-size:18px;color:var(--soft-muted)}.device-details summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:5px}.device-details summary:hover{background:color-mix(in srgb,var(--accent),transparent 95%)}.device-details[open] summary{margin-bottom:8px}.device-details[open] summary>span:last-child{transform:rotate(180deg)}.device-extras{margin-top:16px}.device-extras button{min-height:40px}.device-stats{box-shadow:none;background:transparent;padding:0;border:0}.section-caption{display:flex;gap:7px;align-items:center;color:var(--soft-muted);font-size:11px;margin:15px 0 10px}.section-caption ha-icon{--mdc-icon-size:18px}.device-footnote{display:flex;align-items:center;gap:6px;color:var(--soft-muted);font-size:10px;line-height:1.7;margin-top:16px}.device-footnote ha-icon{--mdc-icon-size:15px;flex-shrink:0}.device-alert{display:flex;align-items:center;gap:7px;background:#c5751914;border:1px solid #c5751940;color:var(--error-color,#a25b14);padding:10px 12px;border-radius:12px;font-size:12px;line-height:1.5;margin-top:16px}.device-alert ha-icon{--mdc-icon-size:19px;flex-shrink:0}
 .fridge-overview{display:grid;grid-template-columns:minmax(0,45%) minmax(0,1fr);gap:12px;align-items:center;margin:20px 0 16px;padding:12px;border-radius:22px;background:color-mix(in srgb,var(--accent),var(--soft-bg) 94%)}.fridge-overview .hero{height:245px}.fridge-overview .hero svg{max-width:none;transform:scale(1.23)}.temperature-zones{display:grid;gap:9px}.temperature-zone{padding:11px 14px;text-align:left;background:var(--soft-panel);border:1px solid var(--soft-edge);border-radius:15px;box-shadow:0 2px 8px #7892b00a}.temperature-zone>span{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--soft-muted)}.temperature-zone ha-icon{--mdc-icon-size:16px;color:var(--accent)}.temperature-zone .device-value{font-size:30px;letter-spacing:-1px;margin-top:2px}.temperature-zone .device-value small{font-size:13px}.sensor-readings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:28px;gap:10px}.sensor-reading{background:transparent;border:0;padding:0 4px;text-align:center;min-width:0}.sensor-reading .device-kicker{justify-content:center}.sensor-reading+.sensor-reading{border-left:1px solid var(--soft-line);border-radius:0}.sensor-reading .device-value{font-size:41px;margin-top:7px;letter-spacing:-1.3px}.sensor-reading .device-value small{font-size:15px}.sensor-art{height:130px;margin-top:15px}.sensor-footer{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid var(--soft-line);padding-top:11px;font-size:11px;color:var(--soft-muted)}.sensor-footer>span{display:flex;align-items:center;gap:5px}.sensor-footer ha-icon{--mdc-icon-size:17px}.sensor-footer button{display:flex;align-items:center;gap:5px;background:transparent;border:0;color:var(--accent);font-size:11px;padding:5px 0}
 .light-overview{min-height:174px}.light-overview .device-art{height:145px}.light-controls{position:relative}.light-controls input[type=range]{height:44px}.light-controls input[type=range]::-webkit-slider-runnable-track{height:8px}.light-controls input[type=range]::-webkit-slider-thumb{width:22px;height:22px;margin-top:-7px;border-width:4px}.preset-row{display:flex;gap:7px;min-width:0}.preset-row button{flex:1;min-width:0;background:var(--soft-bg);border:0;border-radius:9px;font-size:11px;min-height:44px;padding:9px 2px}.brightness-presets{order:0}.temperature-presets{display:flex;gap:8px;border-top:1px solid var(--soft-line);padding-top:13px}.temperature-presets button{flex:1;display:flex;align-items:center;flex-direction:column;gap:5px;background:transparent;border:1px solid transparent;min-width:0;font-size:11px;padding:8px 4px;border-radius:12px}.temperature-presets i{width:27px;height:27px;border-radius:50%;background:var(--swatch);box-shadow:inset 0 0 0 1px #23334c12,0 3px 5px #23334c14}.temperature-presets small{font-size:9px;color:var(--soft-muted)}.temperature-presets [aria-pressed=true]{border-color:color-mix(in srgb,var(--accent),transparent 65%);background:color-mix(in srgb,var(--accent),var(--soft-panel) 95%)}
-.cover-overview{position:relative;margin:20px 0;padding:12px;border-radius:22px;background:color-mix(in srgb,var(--accent),var(--soft-bg) 94%)}.cover-overview .hero{height:185px;padding-right:75px}.cover-readout{position:absolute;right:16px;bottom:28px;text-align:right;max-width:42%;pointer-events:none}.cover-readout .device-kicker,.cover-readout .device-note{justify-content:flex-end}.cover-readout .device-value{font-size:35px}.cover-readout .device-value small{font-size:14px}.cover-controls .button-row{flex-wrap:nowrap}.cover-controls .button-row button{flex:1;min-width:0;font-size:11px}.position-control{display:grid;gap:8px}.cover-controls .stop{color:var(--accent);background:color-mix(in srgb,var(--accent),var(--soft-panel) 92%)}.cleaning-progress{margin:0 0 15px}.device-progress{height:6px;border-radius:8px;background:var(--soft-line);overflow:hidden;box-shadow:var(--device-inset)}.device-progress>span{display:block;height:100%;border-radius:8px;background:var(--accent)}.vacuum-overview .device-art{height:145px}.vacuum-controls .button-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.vacuum-controls [data-command=start]{background:var(--accent);color:white;border-color:var(--accent)}
+.cover-overview{position:relative;margin:20px 0;padding:12px;border-radius:22px;background:color-mix(in srgb,var(--accent),var(--soft-bg) 94%)}.cover-overview .hero{height:185px;padding-right:75px}.cover-controls .button-row{flex-wrap:nowrap}.cover-controls .button-row button{flex:1;min-width:0;font-size:11px}.position-control{display:grid;gap:8px}.cover-controls .stop{color:var(--accent);background:color-mix(in srgb,var(--accent),var(--soft-panel) 92%)}.cleaning-progress{margin:0 0 15px}.device-progress{height:6px;border-radius:8px;background:var(--soft-line);overflow:hidden;box-shadow:var(--device-inset)}.device-progress>span{display:block;height:100%;border-radius:8px;background:var(--accent)}.vacuum-overview .device-art{height:145px}.vacuum-controls .button-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.vacuum-controls [data-command=start]{background:var(--accent);color:white;border-color:var(--accent)}
 .battery-badge{display:flex;align-items:center;gap:6px;flex-shrink:0;padding:6px 9px;border-color:var(--soft-line);text-align:left}
 .battery-badge ha-icon{color:var(--soft-green);--mdc-icon-size:19px}
 .battery-badge small{display:block;font-size:10px;color:var(--soft-muted)}
@@ -842,6 +1013,7 @@ const DEVICE_CSS=`
 .lock-controls{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;margin-top:8px}
 .lock-actions{display:grid;gap:8px;min-width:0}
 .lock-actions>.button-row{align-items:stretch}
+.lock-unavailable small{display:block;font-size:10px;line-height:1.3;color:var(--soft-muted)}
 .lock-doorbell{display:flex;justify-content:center;align-items:center;gap:7px;min-width:0;padding:4px 8px;font-size:12px}
 .lock-doorbell ha-icon{--mdc-icon-size:18px;flex-shrink:0;color:var(--soft-muted)}
 .lock-doorbell>span{min-width:0;text-align:left}
@@ -850,7 +1022,7 @@ const DEVICE_CSS=`
 .recent-event-icon{display:grid;place-items:center;width:40px;height:40px;flex-shrink:0;border-radius:12px;background:var(--soft-panel);color:var(--soft-muted)}
 .recent-event-icon ha-icon{--mdc-icon-size:19px}
 .recent-event strong{display:block;font-size:15px;color:var(--soft-text);line-height:1.35}
-.event-date{display:block;font-size:11px;color:var(--soft-muted)}
+.event-date{display:block;min-height:1lh;font-size:11px;color:var(--soft-muted)}
 .history-heading{display:flex;align-items:center;gap:8px;border-top:1px solid var(--soft-line);padding-block:8px}
 .history-heading button{display:flex;align-items:center;gap:8px;border:0;background:transparent;font-size:13px;font-weight:600;padding:0 12px}
 .history-heading [data-history-refresh]{width:44px;flex-shrink:0;justify-content:center;padding:0}
@@ -866,18 +1038,44 @@ const DEVICE_CSS=`
 .history-item>ha-icon{--mdc-icon-size:18px;flex:none;color:var(--soft-muted)}
 .history-item strong{display:block;font-size:12px;font-weight:550;overflow-wrap:anywhere}
 .history-item time{display:block;margin-top:3px;font-size:10px;color:var(--soft-muted)}
-.lock-snapshot{border-top:1px solid var(--soft-line);margin-bottom:8px}
+.lock-snapshot{border-top:1px solid var(--soft-line);margin-bottom:20px}
+.snapshot-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .lock-snapshot .section-caption{font-size:13px;font-weight:600;color:var(--soft-text);margin:10px 0 8px}
 .lock-snapshot .section-caption ha-icon{color:var(--soft-muted)}
+.snapshot-refresh{display:grid;place-items:center;width:44px;padding:0;border:0;background:transparent;color:var(--soft-muted)}
+.snapshot-refresh ha-icon{--mdc-icon-size:18px}
+.snapshot-strip{display:grid;grid-auto-flow:column;grid-auto-columns:min(30%,96px);gap:8px;overflow-x:auto;scrollbar-width:thin;margin-top:10px;padding:4px}
+.snapshot-thumb{display:grid;gap:4px;min-width:0;padding:0;border:0;background:transparent;text-align:left;font-size:10px;color:var(--soft-muted)}
+.snapshot-thumb-image{position:relative;display:grid;place-items:center;aspect-ratio:8/5;border:1px solid var(--soft-line);border-radius:8px;background:var(--soft-panel);overflow:hidden}
+.snapshot-thumb-image ha-icon{--mdc-icon-size:18px}
+.snapshot-thumb-image img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.snapshot-thumb-image img:not([src]){display:none}
+.snapshot-thumb time{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.snapshot-status{font-size:11px;color:var(--soft-muted);margin:8px 0 0}
 .snapshot-button{width:100%;display:block;overflow:hidden;padding:0;border:1px solid var(--soft-line);border-radius:12px}
 .snapshot-button img{display:block;width:100%;aspect-ratio:16/9;max-height:210px;object-fit:cover}
+.snapshot-dialog{width:min(960px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--soft-line);border-radius:18px;background:var(--soft-bg);color:var(--soft-text)}
+.snapshot-dialog::backdrop{background:#101a2acc}
+.snapshot-dialog header{display:flex;gap:18px;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--soft-panel)}
+.snapshot-dialog h2{margin:0;font-size:15px}
+.snapshot-dialog header button{width:44px;font-size:22px;padding:0}
+.snapshot-date{display:block;margin-top:4px;color:var(--soft-muted);font-size:11px}
+.snapshot-original{display:grid;place-items:center;height:min(54vw,540px,calc(100dvh - 152px))}
+.snapshot-original img{display:block;width:100%;height:100%;min-height:0;object-fit:contain}
+.snapshot-navigation{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--soft-line);background:var(--soft-panel)}
+.snapshot-navigation span{color:var(--soft-muted);font-size:12px;font-variant-numeric:tabular-nums}
+.snapshot-navigation button{font-size:12px;padding-inline:8px}
 .door_lock-card [data-device-section=access] .feature-grid{grid-template-columns:minmax(0,1fr)}
+.lock-access-note{margin:0;padding:6px 12px 10px;color:var(--soft-muted);font-size:12px}
+.door_lock-card slot[name=orvibo-lock-access]::slotted(*){display:block;min-width:0}
 .media-unavailable{display:flex;align-items:center;justify-content:center;gap:8px;min-height:100px;color:var(--soft-muted);font-size:11px}
 .camera-preview{position:relative;margin-top:22px;border-radius:17px;overflow:hidden;box-shadow:var(--soft-shadow);border:1px solid var(--soft-edge);background:var(--soft-panel)}
 .camera-frame{aspect-ratio:16/10;background:var(--soft-bg);overflow:hidden;isolation:isolate}
 .camera-frame img,.camera-frame [data-stream-host],slot[name=camera-stream]::slotted(ha-camera-stream){display:block;width:100%;height:100%}.camera-frame img{object-fit:cover}
 .camera-frame .media-unavailable{height:100%;min-height:0}
-.camera-preview .status{position:absolute;z-index:1;inset-block-start:10px;inset-inline-end:10px;display:flex;max-width:calc(100% - 20px);font-size:11px;pointer-events:none}
+.camera-feedback{position:absolute;z-index:1;inset-block-start:10px;inset-inline:10px;display:flex;align-items:flex-start;gap:6px;pointer-events:none}
+.camera-feedback .status{display:flex;margin-inline-start:auto;min-width:0;max-width:100%;flex-shrink:1;font-size:11px;overflow-wrap:anywhere}
+.camera-feedback .busy{margin:0;padding:6px 9px;border-radius:20px;background:#172438df;color:#f8fbff;line-height:1.3}
 .camera-live{position:absolute;z-index:1;inset:0;margin:auto;width:44px;height:44px;padding:0;display:grid;place-items:center;border-radius:50%;color:#f8fbff;background:#172438df;border-color:#f8fbff66}
 .camera-live:hover:not(:disabled){background:#172438}.camera-live:focus-visible{outline-color:#f8fbff;outline-offset:2px}
 @media(hover:hover) and (pointer:fine){
@@ -885,8 +1083,70 @@ const DEVICE_CSS=`
 }
 .ptz-section{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:18px 0;padding-inline:8px}.ptz-section .section-caption{margin:0 0 5px}.ptz-pad{display:grid;grid-template-areas:'. up .' 'left home right' '. down .';grid-template-columns:repeat(3,44px);grid-template-rows:repeat(3,44px);gap:3px;background:var(--soft-panel);padding:8px;border-radius:50%;border:1px solid var(--soft-edge);box-shadow:var(--soft-shadow);flex-shrink:0}.ptz-pad button{border:0;background:transparent;display:flex;align-items:center;justify-content:center;padding:5px;min-height:0;border-radius:50%}.ptz-pad [data-feature=ptz_home]{background:var(--soft-bg);color:var(--accent)}.ptz-pad ha-icon{--mdc-icon-size:19px}
 .vacuum-controls [data-command=start]{background:var(--device-action);border-color:var(--device-action)}
-@container(max-width:340px){.device-card{padding:17px}.device-header .name{font-size:18px}.device-header .status{max-width:79px}.device-header .icon-button{width:44px;height:44px}.device-value{font-size:42px}.device-overview{grid-template-columns:minmax(0,1fr) minmax(0,45%);padding:13px;margin:17px 0}.device-card .control-surface{padding:13px}.feature-tile{gap:6px;padding:10px 8px}.feature-tile>ha-icon{--mdc-icon-size:17px}.feature-tile .tile-trailing ha-icon{--mdc-icon-size:18px}.sensor-reading .device-value{font-size:35px}.sensor-reading .device-value small{font-size:13px}.fridge-overview{gap:10px}.temperature-zone{padding:10px}.cover-readout .device-value{font-size:32px}.mini-reading{gap:3px}.mini-reading strong{font-size:13px}}
-@container(max-width:260px){.device-card{padding:14px}.device-header .name{font-size:16px}.device-header .status{display:none}.feature-grid{grid-template-columns:1fr}.device-value{font-size:34px}.device-value small{font-size:14px}.device-overview{min-height:145px;grid-template-columns:minmax(0,1fr) minmax(0,44%);padding:10px;gap:3px}.device-overview .hero{height:140px}.temperature-zone .device-value{font-size:25px}.sensor-reading .device-value{font-size:30px}.fridge-overview{grid-template-columns:minmax(0,40%) minmax(0,1fr)}.fridge-overview .hero{height:210px}.cover-readout .device-value{font-size:27px}.battery-badge{padding:4px;font-size:11px}.device-state{font-size:22px}.device-card .stepper output{font-size:19px}.device-card .stepper button{flex-basis:44px}.device-card .cover-controls .button-row button{font-size:10px;padding:5px 2px}.environment-readings{grid-template-columns:1fr}.mini-reading{justify-content:flex-start;padding:8px 0}.mini-reading+.mini-reading{border-left:0;border-top:1px solid var(--soft-line)}.mini-reading>span{display:flex;justify-content:space-between;width:100%;align-items:center}.ptz-section{flex-wrap:wrap}.sensor-footer{flex-wrap:wrap}.recent-event{flex-wrap:wrap}}
+@container(max-width:340px){.device-card{padding:17px}.device-header .name{font-size:18px}.device-header .status{max-width:79px}.device-header .icon-button{width:44px;height:44px}.device-value{font-size:42px}.device-overview{grid-template-columns:minmax(0,1fr) minmax(0,45%);padding:13px;margin:17px 0}.device-card .control-surface{padding:13px}.feature-tile{gap:6px;padding:10px 8px}.feature-tile>ha-icon{--mdc-icon-size:17px}.feature-tile .tile-trailing ha-icon{--mdc-icon-size:18px}.sensor-reading .device-value{font-size:35px}.sensor-reading .device-value small{font-size:13px}.fridge-overview{gap:10px}.temperature-zone{padding:10px}.mini-reading{gap:3px}.mini-reading strong{font-size:13px}}
+@container(max-width:260px){.device-card{padding:14px}.device-header .name{font-size:16px}.device-header .status{display:none}.feature-grid{grid-template-columns:1fr}.device-value{font-size:34px}.device-value small{font-size:14px}.device-overview{min-height:145px;grid-template-columns:minmax(0,1fr) minmax(0,44%);padding:10px;gap:3px}.device-overview .hero{height:140px}.temperature-zone .device-value{font-size:25px}.sensor-reading .device-value{font-size:30px}.fridge-overview{grid-template-columns:minmax(0,40%) minmax(0,1fr)}.fridge-overview .hero{height:210px}.battery-badge{padding:4px;font-size:11px}.device-state{font-size:22px}.device-card .stepper output{font-size:19px}.device-card .stepper button{flex-basis:44px}.device-card .cover-controls .button-row button{font-size:10px;padding:5px 2px}.environment-readings{grid-template-columns:1fr}.mini-reading{justify-content:flex-start;padding:8px 0}.mini-reading+.mini-reading{border-left:0;border-top:1px solid var(--soft-line)}.mini-reading>span{display:flex;justify-content:space-between;width:100%;align-items:center}.ptz-section{flex-wrap:wrap}.sensor-footer{flex-wrap:wrap}.recent-event{flex-wrap:wrap}}
+.light-overview,.cover-overview{
+  display:grid;grid-template-columns:minmax(0,36%) minmax(0,1fr);align-items:center;gap:8px;
+}
+.light-overview{--overview-color:var(--soft-warm)}
+.light-overview:has(.light-level:empty),.cover-overview:has(.position-control:empty){grid-template-columns:1fr}
+.cover-overview .hero{padding:0;height:145px}
+.cover-overview .position-control,.light-overview .light-level{min-width:0}
+.light-level .control-label output,.position-control .control-label output{font-size:18px;line-height:1.08}
+:host .dashboard-card .control-surface.cover-controls,:host .dashboard-card .control-surface.climate-controls{
+  padding:0;border:0;box-shadow:none;background:transparent;
+}
+.dashboard-card .cover-controls .button-row{gap:5px}
+.dashboard-card .cover-controls .button-row button{padding-inline:2px}
+.dashboard-card .climate-controls .mode-chips{
+  border:1px solid var(--soft-line);border-radius:13px;padding:3px;background:var(--soft-bg);
+}
+.device-details[open]>summary>ha-icon[icon="mdi:chevron-down"]{transform:rotate(180deg)}
+.vacuum-overview .cleaning-progress{margin:8px 0 0}
+.sensor-overview{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,30%);align-items:center;gap:12px;
+  padding:10px 16px;margin:14px 0 0;border-radius:20px;background:var(--soft-bg);
+}
+.sensor-overview .sensor-readings{display:grid;grid-template-columns:1fr;gap:4px;margin:0}
+.sensor-overview .sensor-reading{
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:3px 8px;
+  padding:3px 6px;min-width:0;text-align:start;border:0;border-radius:9px;
+}
+.sensor-overview .sensor-reading+.sensor-reading{border-top:1px solid var(--soft-line)}
+.sensor-overview .sensor-reading .device-value{font-size:clamp(22px,7cqi,36px);margin:0;line-height:1.2}
+.sensor-overview .sensor-reading .device-value small{font-size:12px}
+.sensor-overview .sensor-art{height:110px;margin:0;padding:0}
+.sensor-footer{min-height:44px;padding-top:2px;border:0}
+.sensor-footer button{margin-inline-start:auto}
+.lock-overview{
+  margin-top:14px;padding:10px;border:1px solid var(--soft-line);
+  border-radius:18px;background:var(--soft-bg);
+}
+.lock-overview.secure{
+  background:color-mix(in srgb,var(--soft-green),var(--soft-bg) 93%);
+  border-color:color-mix(in srgb,var(--soft-green),var(--soft-line) 76%);
+}
+.lock-overview.warning{border-color:#c5751977}
+.lock-overview .lock-summary{margin:0;padding:0 3px;border:0;background:transparent;gap:8px}
+.lock-overview .lock-summary>ha-icon{--mdc-icon-size:29px}
+.lock-overview .lock-art{height:92px;width:min(112px,27%);margin-inline-start:auto;flex:none;padding:0}
+.lock-overview .lock-controls{margin-top:6px}
+.dashboard-card .battery-badge{border-color:transparent;background:transparent}
+.camera-preview{border-radius:16px;box-shadow:none}
+.camera-frame{aspect-ratio:16/9}
+.camera-controls{
+  margin-top:8px;padding:3px 5px;border:1px solid var(--soft-line);
+  background:var(--soft-bg);border-radius:13px;
+}
+.camera-controls .feature-grid{gap:3px}
+.camera-controls .feature-tile{min-height:44px;border:0;background:transparent;padding:6px 7px}
+.camera-controls .feature-tile.active{background:color-mix(in srgb,var(--accent),var(--soft-bg) 87%)}
+@container(max-width:300px){
+  .light-overview,.cover-overview{grid-template-columns:minmax(0,30%) minmax(0,1fr)}
+  .sensor-overview{grid-template-columns:minmax(0,1fr) minmax(0,24%);gap:4px}
+  .sensor-overview .sensor-reading{padding-inline:3px}
+  .sensor-overview .sensor-art{height:84px}
+}
 `;
 
 // Applied after the device styles so compact and spacious layouts share controls.
@@ -905,9 +1165,9 @@ const COMPACT_CSS = `
 :host([compact]) .device-kicker,:host([compact]) .generic-kicker{font-size:10px}
 :host([compact]) .device-note,:host([compact]) .generic-state{font-size:10px;margin-top:3px}
 :host([compact]) .device-state{font-size:21px}
-:host([compact]) .control-surface,:host([compact]) .generic-card .panel{padding:10px 12px;gap:8px;border-radius:15px;box-shadow:none}
+:host([compact]) .control-surface{padding:10px 12px;gap:8px;border-radius:15px;box-shadow:none}
 :host([compact]) .control-label{font-size:10px;margin-bottom:2px}
-:host([compact]) .stepper output{font-size:20px}
+:host([compact]) :is(.card-main-control,.climate-target) .stepper output{font-size:clamp(24px,9cqi,36px)}
 :host([compact]) .environment-readings{margin:8px 0;gap:4px;grid-template-columns:repeat(auto-fit,minmax(64px,1fr))}
 :host([compact]) .mini-reading{gap:4px;align-items:center;min-height:44px}
 :host([compact]) .mini-reading>ha-icon{display:none}
@@ -932,29 +1192,22 @@ const COMPACT_CSS = `
 :host([compact]) .temperature-zone>span{font-size:9px;gap:4px}
 :host([compact]) .temperature-zone ha-icon{--mdc-icon-size:13px}
 :host([compact]) .temperature-presets{padding-top:8px}
-:host([compact]) .cover-overview{margin:12px 0;padding:8px;border-radius:16px}
-:host([compact]) .cover-overview .hero{height:112px;padding:0 65px 0 0}
-:host([compact]) .cover-readout{right:12px;bottom:18px;max-width:45%}
-:host([compact]) .cover-readout .device-value{font-size:29px}
-:host([compact]) .cover-readout .device-note{font-size:9px}
+:host([compact]) .cover-overview{margin:12px 0;padding:8px 12px;border-radius:16px}
+:host([compact]) .cover-overview .hero{height:94px;padding:0}
 :host([compact]) .position-control{gap:0}
 :host([compact]) .vacuum-controls .button-row{display:flex;flex-wrap:wrap;gap:6px}
 :host([compact]) .vacuum-controls .button-row button{flex:1 1 64px;font-size:10px;padding:6px 3px}
 :host([compact]) .cleaning-progress{margin-bottom:8px}
-:host([compact]) .sensor-readings{margin-top:16px}
-:host([compact]) .sensor-reading .device-value{font-size:32px;margin-top:3px}
-:host([compact]) .sensor-reading .device-value small{font-size:12px}
-:host([compact]) .sensor-art{height:84px;margin:8px 0}
-:host([compact]) .sensor-footer{padding-top:5px;font-size:10px}
+:host([compact]) .sensor-overview{margin:12px 0 0;padding:6px 8px;border-radius:16px}
+:host([compact]) .sensor-footer{font-size:11px}
 :host([compact]) .washer-overview{margin-top:12px;padding:10px 12px;border-radius:16px}
-:host([compact]) .washer-program{min-height:36px}
+:host([compact]) .washer-program{min-height:44px}
 :host([compact]) .washer-program strong{font-size:14px}
 :host([compact]) .washer-label{font-size:10px}
 :host([compact]) .washer-hero-row{margin:0;gap:6px}
 :host([compact]) .washer-card .hero{height:100px}
 :host([compact]) .washer-time{font-size:36px;letter-spacing:-1px}
 :host([compact]) .washer-time.long{font-size:25px}
-:host([compact]) .washer-time-note{font-size:9px;margin-top:3px}
 :host([compact]) .washer-progress-label{font-size:10px}
 :host([compact]) .washer-actions{margin-top:10px;gap:7px}
 :host([compact]) .washer-actions button{min-height:44px;font-size:11px;gap:5px}
@@ -964,11 +1217,11 @@ const COMPACT_CSS = `
 :host([compact]) .washer-quick .washer-setting{padding:7px 3px}
 :host([compact]) .washer-quick .washer-setting>ha-icon{display:none}
 :host([compact]) .washer-usage{padding-top:8px}
-:host([compact]) .lock-summary{margin-top:12px}
+:host([compact]) .lock-overview{margin-top:12px}
 :host([compact]) .lock-summary .device-state{font-size:clamp(20px,7cqw,26px);line-height:1.25}
 :host([compact]) .camera-preview{margin-top:12px}
 :host([compact]) .ptz-section{margin:12px 0}
-:host([compact]) .generic-card .controls{margin-top:8px;gap:8px}
+:host([compact]) .generic-card .controls{gap:8px}
 :host([compact]) .stats{margin-top:10px;padding-top:8px}
 @container(max-width:280px){
   :host([compact]) ha-card{padding:12px}
@@ -981,11 +1234,17 @@ const COMPACT_CSS = `
 `;
 
 
+const CAMERA_PTZ_DEBOUNCE_MS=400;
+const ORVIBO_ACCESS_SERVICES=new Set(['grant_temp_password','list_temp_passwords','revoke_temp_password']);
+
 class SoftHomeCard extends HTMLElement {
-  constructor(){super();this.attachShadow({mode:'open'});this._busy=new Set();this._error='';this._interaction=false;
+  constructor(){super();this.attachShadow({mode:'open'});this._busy=new Set();this._ptzCoolingDown=false;this._error='';this._interaction=false;
     this.shadowRoot.addEventListener('click',event=>this._click(event));
     this.shadowRoot.addEventListener('input',event=>this._input(event));
     this.shadowRoot.addEventListener('change',event=>this._change(event));
+    this.shadowRoot.addEventListener('toggle',event=>{
+      if(event.target.matches('details[data-device-section=access]'))this._syncOrviboLockAccess();
+    },true);
     this.shadowRoot.addEventListener('pointerdown',event=>{if(event.target.matches('input,select'))this._interaction=true;});
     this.shadowRoot.addEventListener('pointerup',()=>{setTimeout(()=>{this._interaction=false;this._schedule();},0);});
     this.shadowRoot.addEventListener('pointercancel',()=>{this._interaction=false;this._schedule();});
@@ -995,20 +1254,23 @@ class SoftHomeCard extends HTMLElement {
         event.target.hidden=true;
         const message=document.createElement('span');
         message.className='media-unavailable';
-        message.textContent=event.target.closest('.camera-frame')?'画面暂不可用':'画面暂不可用，点按查看实体详情';
+        const snapshot=event.target.closest('.snapshot-button,.snapshot-dialog');
+        message.textContent=snapshot?'抓拍暂不可用':event.target.closest('.camera-frame')?'画面暂不可用':'画面暂不可用，点按查看实体详情';
+        if(snapshot?.matches('button'))snapshot.disabled=true;
         event.target.parentElement.append(message);
       }
     },true);
   }
-  setConfig(config){const next=validateConfig(config);if(next.device!==this._config?.device||next.entity!==this._config?.entity||next.features?.event!==this._config?.features?.event){this._history=null;this._historyOpen=false;this._live=false;this._syncCameraStream(false);}this._config=next;this._lastRender='';this._error='';this._interaction=false;this._schedule();}
-  set hass(hass){this._hass=hass;if(this._streamElement)Object.assign(this._streamElement,{hass,stateObj:hass.states?.[this._config?.entity]});this._schedule();}
+  setConfig(config){const next=validateConfig(config);if(next.device!==this._config?.device||next.entity!==this._config?.entity||next.features?.event!==this._config?.features?.event){this._history=null;this._historyOpen=false;this._lastDoorEvent=null;this._live=false;this._syncCameraStream(false);}this._config=next;this._lastRender='';this._error='';this._interaction=false;this._schedule();}
+  set hass(hass){this._hass=hass;if(this._streamElement)Object.assign(this._streamElement,{hass,stateObj:hass.states?.[this._config?.entity]});this._updateOrviboLockAccess();this._schedule();}
   get hass(){return this._hass;}
+  get _ptzLocked(){return this._ptzCoolingDown||this._busy.has('camera-ptz');}
   connectedCallback(){
     this._motionVisibility=()=>this.toggleAttribute('motion-paused',document.hidden||this._motionVisible===false);
     if(globalThis.IntersectionObserver){this._motionObserver=new IntersectionObserver(([entry])=>{this._motionVisible=entry.isIntersecting;this._motionVisibility();},{rootMargin:'60px'});this._motionObserver.observe(this);}
     document.addEventListener('visibilitychange',this._motionVisibility);this._motionVisibility();this._schedule();
   }
-  disconnectedCallback(){cancelAnimationFrame(this._raf);this._raf=0;this._interaction=false;this._motionObserver?.disconnect();document.removeEventListener('visibilitychange',this._motionVisibility);}
+  disconnectedCallback(){this._snapshotDialog?.close();this._snapshotObserver?.disconnect();this._snapshotArchive=null;cancelAnimationFrame(this._raf);this._raf=0;this._interaction=false;this._motionObserver?.disconnect();document.removeEventListener('visibilitychange',this._motionVisibility);}
   getCardSize(){return this._config?.compact?7:this._config?.show_stats===false?9:11;}
   getGridOptions(){return {columns:12,rows:'auto',min_columns:6};}
   static getConfigElement(){return document.createElement('soft-home-card-editor');}
@@ -1018,6 +1280,132 @@ class SoftHomeCard extends HTMLElement {
   _detailsButton(label='查看详情'){
     const text=escapeHTML(label);
     return `<button class="icon-button device-info" data-info data-device-info aria-label="${text}" title="${text}"><ha-icon icon="mdi:cog-outline" aria-hidden="true"></ha-icon></button>`;
+  }
+  _powerButton(v){
+    return `<button class="icon-button card-power ${v.off?'':'is-on'}" data-command="power" aria-label="${v.off?'开启':'关闭'}" ${this._busy.has('power')?'disabled':''}><ha-icon icon="mdi:power" aria-hidden="true"></ha-icon></button>`;
+  }
+  _showSnapshot(button){
+    const source=button.querySelector('img')?.getAttribute('src');
+    const items=this._snapshotArchive?.items||[],mediaId=button.dataset.archiveSnapshot;
+    if(this._snapshotDialog?.open||!source&&!mediaId)return;
+    let index=mediaId?items.findIndex(item=>item.id===mediaId):0;
+    if(index<0)return;
+    const dialog=document.createElement('dialog');
+    dialog.className='snapshot-dialog';
+    dialog.setAttribute('aria-labelledby','snapshot-title');
+    dialog.innerHTML=`<header><div><h2 id="snapshot-title">猫眼抓拍</h2><time class="snapshot-date" hidden></time></div><button type="button" aria-label="关闭抓拍" autofocus>×</button></header><div class="snapshot-original"></div>
+      ${items.length?`<footer class="snapshot-navigation"><button type="button" data-snapshot-step="-1">上一张</button><span aria-live="polite"></span><button type="button" data-snapshot-step="1">下一张</button></footer>`:''}`;
+    const content=dialog.querySelector('.snapshot-original');
+    const date=dialog.querySelector('.snapshot-date'),navigation=dialog.querySelector('.snapshot-navigation');
+    const previous=navigation?.querySelector('[data-snapshot-step="-1"]'),next=navigation?.querySelector('[data-snapshot-step="1"]');
+    let revision=0;
+    const showPhoto=async()=>{
+      const item=items[index],request=++revision;
+      const time=item?.time!=null?formatDeviceTime(item.time*1000):'';
+      date.textContent=time;date.hidden=!time;
+      if(navigation){
+        previous.disabled=index===0;next.disabled=index===items.length-1;
+        navigation.querySelector('span').textContent=`${index+1} / ${items.length}`;
+      }
+      const status=document.createElement('span');
+      status.className='media-unavailable';status.setAttribute('role','status');status.textContent='正在读取抓拍…';
+      content.replaceChildren(status);
+      let url=source;
+      if(item){
+        try{url=await resolveOrviboSnapshot(this._hass,item.id);}
+        catch{url=!mediaId&&index===0?source:null;}
+      }
+      if(!dialog.open||request!==revision)return;
+      if(!url){status.textContent='抓拍暂不可用';return;}
+      const image=document.createElement('img');
+      image.dataset.devicePicture='';
+      image.alt=item?`第 ${index+1} 张抓拍${time?' · '+time:''}`:'猫眼最新抓拍';
+      content.replaceChildren(image);image.src=url;
+    };
+    const move=step=>{
+      const target=index+step;
+      if(target<0||target>=items.length)return;
+      index=target;showPhoto();
+    };
+    dialog.querySelector('button').onclick=()=>dialog.close();
+    if(navigation){
+      previous.onclick=()=>move(-1);next.onclick=()=>move(1);
+      dialog.addEventListener('keydown',event=>{
+        const step={ArrowLeft:-1,ArrowRight:1}[event.key];
+        if(step){event.preventDefault();move(step);}
+      });
+    }
+    dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
+    dialog.addEventListener('close',()=>{
+      dialog.remove();
+      this._snapshotDialog=null;
+      button.focus({preventScroll:true});
+      this._schedule();
+    },{once:true});
+    this._snapshotDialog=dialog;
+    this.shadowRoot.append(dialog);
+    dialog.showModal();
+    showPhoto();
+  }
+  _getOrviboLockScope(deviceId,entity){
+    const current=this._orviboScope;
+    if(current?.deviceId===deviceId&&current.entity===entity)return current.promise;
+    const scope={deviceId,entity,promise:orviboLockScope(this._hass,deviceId,entity)};
+    this._orviboScope=scope;
+    scope.promise.catch(()=>{if(this._orviboScope===scope)this._orviboScope=null;});
+    return scope.promise;
+  }
+  _syncSnapshotArchive(c,v){
+    const deviceId=orviboLockDevice(this._hass,c,v,'list_events');
+    if(!deviceId){this._snapshotArchive=null;return;}
+    const limit=c.snapshot_limit??DEFAULT_SNAPSHOT_LIMIT;
+    const source=c.features?.snapshot,revision=this._hass.states?.[source]?.attributes?.entity_picture;
+    const key=JSON.stringify([deviceId,c.entity,limit,source,revision]);
+    if(this._snapshotArchive?.key!==key)this._loadSnapshotArchive({key,deviceId,entity:c.entity,limit});
+  }
+  async _loadSnapshotArchive({key,deviceId,entity,limit}){
+    const previous=this._snapshotArchive,sameDevice=previous?.deviceId===deviceId&&previous.entity===entity;
+    const archive={key,deviceId,entity,limit,loading:true,items:sameDevice?previous.items.slice(0,limit):[],thumbnails:new Map()};
+    this._snapshotArchive=archive;this._schedule();
+    const hass=this._hass;
+    try{
+      const scope=await this._getOrviboLockScope(deviceId,entity);
+      if(this._snapshotArchive!==archive)return;
+      archive.items=await orviboSnapshotRecords(hass,scope,limit);
+    }catch{
+      archive.error='无法读取本地抓拍';
+    }finally{
+      archive.loading=false;
+      if(this._snapshotArchive===archive)this._schedule();
+    }
+  }
+  _observeSnapshotThumbnails(strip){
+    this._snapshotObserver?.disconnect();
+    const archive=this._snapshotArchive;
+    if(!strip||!archive)return;
+    const load=async image=>{
+      const id=image.dataset.archiveImage;
+      let url=archive.thumbnails.get(id);
+      if(!url){
+        url=resolveOrviboSnapshot(this._hass,id);
+        archive.thumbnails.set(id,url);
+      }
+      try{
+        const source=await url;
+        if(this._snapshotArchive===archive&&image.isConnected)image.src=source;
+      }catch{
+        archive.thumbnails.delete(id);
+      }
+    };
+    const images=[...strip.querySelectorAll('[data-archive-image]')];
+    if(!globalThis.IntersectionObserver){images.slice(0,6).forEach(load);return;}
+    this._snapshotObserver=new IntersectionObserver((entries,observer)=>{
+      for(const entry of entries)if(entry.isIntersecting){
+        observer.unobserve(entry.target);
+        load(entry.target.querySelector('[data-archive-image]'));
+      }
+    },{root:strip,rootMargin:'0px 90px'});
+    images.forEach(image=>this._snapshotObserver.observe(image.parentElement));
   }
   _syncCameraStream(show){
     if(!show){
@@ -1032,15 +1420,72 @@ class SoftHomeCard extends HTMLElement {
     this._streamElement=stream;
     this.append(stream);
   }
+  _updateOrviboLockAccess(){
+    const access=this._orviboAccess,hass=this._hass;
+    if(!access?.panel)return;
+    access.panel.hass={...hass,callWS:async message=>{
+      if(message.type==='config/entity_registry/list')return access.entities;
+      if(message.type==='config/device_registry/list')return [access.device];
+      if(message.type==='call_service'&&(
+        this._orviboAccess!==access||this._config.entity!==access.entity||this._config.read_only||
+        this._hass.connected===false||!available(this._hass.states?.[access.entity])||
+        message.domain!=='orvibo_smart_control'||!ORVIBO_ACCESS_SERVICES.has(message.service)||message.service_data?.device_id!==access.identifier
+      ))throw new Error('当前门锁授权操作不可用。');
+      return this._hass.callWS(message);
+    }};
+  }
+  _syncOrviboLockAccess(){
+    const slot=this.shadowRoot.querySelector('slot[name="orvibo-lock-access"]');
+    const deviceId=slot?.dataset.deviceId,entity=this._config?.entity;
+    if(this._orviboAccess?.deviceId!==deviceId||this._orviboAccess?.entity!==entity){
+      this._orviboAccess?.panel?.remove();
+      this._orviboAccess=deviceId?{deviceId,entity}:null;
+    }
+    const access=this._orviboAccess;
+    if(!access||!this.isConnected||access.loading||access.panel||access.error||!slot.closest('details').open)return;
+    if(!customElements.get(ORVIBO_PASSWORD_CARD)){
+      if(!this._waitingForOrviboCard){
+        this._waitingForOrviboCard=true;
+        customElements.whenDefined(ORVIBO_PASSWORD_CARD).then(()=>this._syncOrviboLockAccess());
+      }
+      return;
+    }
+    this._mountOrviboLockAccess(access);
+  }
+  async _mountOrviboLockAccess(access){
+    access.loading=true;
+    try{
+      const scope=await this._getOrviboLockScope(access.deviceId,access.entity);
+      if(this._orviboAccess!==access||!this.isConnected||this._config.entity!==access.entity||this._config.read_only)return;
+      const panel=document.createElement(ORVIBO_PASSWORD_CARD);
+      panel.setConfig({device_id:scope.identifier});
+      Object.assign(access,scope,{panel});
+      panel.slot='orvibo-lock-access';
+      this._updateOrviboLockAccess();
+      this.append(panel);
+    }catch{
+      access.error='暂时无法加载当前门锁的欧瑞博授权面板。';
+    }finally{
+      access.loading=false;
+      if(this._orviboAccess===access){this._lastRender='';this._schedule();}
+    }
+  }
   _control(control){const E=escapeHTML,busy=this._busy.has(control.id),disabled=busy?'disabled':'';
     if(control.kind==='color')return `<label class="select-control"><span>${E(control.label)}</span><input type="color" data-control="${control.id}" value="${control.value}" aria-label="选择灯光颜色" ${disabled}></label>`;
-    if(control.kind==='range')return `<div><label class="control-label" for="${control.id}"><span>${E(control.label)}</span><output data-output="${control.id}">${E(control.value)} ${E(control.unit)}</output></label><input id="${control.id}" data-control="${control.id}" class="${control.id==='color_temperature'?'color-temperature':''}" type="range" min="${control.min}" max="${control.max}" step="${control.step}" value="${control.value}" aria-label="${E(control.label)}" aria-valuetext="${E(control.value+' '+control.unit)}" ${disabled}></div>`;
+    if(control.kind==='range'){
+      const progress=this._rangeProgress(control,control.value);
+      return `<div><label class="control-label" for="${control.id}"><span>${E(control.label)}</span><output data-output="${control.id}">${E(control.value)} ${E(control.unit)}</output></label><input id="${control.id}" data-control="${control.id}" class="${control.id==='color_temperature'?'color-temperature':''}" type="range" min="${control.min}" max="${control.max}" step="${control.step}" value="${control.value}" style="--range-progress:${progress}%" aria-label="${E(control.label)}" aria-valuetext="${E(control.value+' '+control.unit)}" ${disabled}></div>`;
+    }
     if(control.kind==='stepper')return `<div><div class="control-label">${E(control.label)}</div><div class="button-row stepper"><button data-command="temperature" data-value="${control.value-control.step}" aria-label="降低温度" ${busy||control.value<=control.min?'disabled':''}>−</button><output>${E(control.value)} ${E(control.unit)}</output><button data-command="temperature" data-value="${control.value+control.step}" aria-label="升高温度" ${busy||control.value>=control.max?'disabled':''}>＋</button></div></div>`;
     if(control.kind==='select')return `<label class="select-control"><span>${E(control.label)}</span><select data-control="${control.id}" aria-label="${E(control.label)}" ${disabled}>${!control.options.includes(control.value)?'<option value="" disabled selected>选择</option>':''}${control.options.map(o=>`<option value="${E(o)}" ${o===control.value?'selected':''}>${E(({heat:'制热',cool:'制冷',heat_cool:'自动温控',auto:'自动',off:'关闭',dry:'除湿',fan_only:'送风'})[o]||o)}</option>`).join('')}</select></label>`;
     return `<div class="button-row">${control.buttons.map(b=>`<button data-command="${b.id}" class="${b.id==='stop'?'stop':''}" aria-label="${E(b.label)}" ${this._busy.has(b.id)?'disabled':''}>${E(b.label)}</button>`).join('')}</div>`;
   }
+  _rangeProgress({min,max},value){
+    return max>min?Math.min(100,Math.max(0,(value-min)/(max-min)*100)):0;
+  }
   _washerMarkup(v,w,art,extras){
     const E=escapeHTML,c=this._config,icon=name=>`<ha-icon icon="${name}" aria-hidden="true"></ha-icon>`;
+    const detail=this._detailLayout;
     const tile=field=>`<button class="washer-setting" data-info="${E(field.entity)}" aria-label="${E(field.name+'：'+field.text+(field.unit?' '+field.unit:'')+'，查看详情')}">${icon(field.icon)}<span><span class="washer-label">${E(field.name)}</span><strong>${E(field.text)}${field.unit?` <small>${E(field.unit)}</small>`:''}</strong></span><span class="washer-chevron" aria-hidden="true">›</span></button>`;
     const program=w.fields.program,quick=w.groups('quick'),safety=w.groups('safety').filter(f=>!['error','overheat'].includes(f.key));
     const settings=[...w.groups('settings'),...w.groups('safety').filter(f=>['error','overheat'].includes(f.key)),...w.groups('usage').filter(f=>['wash_time','spin_time'].includes(f.key))];
@@ -1051,13 +1496,18 @@ class SoftHomeCard extends HTMLElement {
     const quickMarkup=quick.length?`<section class="washer-quick" style="--washer-columns:${quick.length}" aria-label="常用洗涤参数">${quick.map(tile).join('')}</section>`:'';
     const safetyMarkup=safety.length?`<section class="washer-safety" aria-label="安全状态">${safety.map(field=>`<button class="${field.warning?'warning':''}" data-info="${E(field.entity)}">${icon(field.icon)}<span>${E(field.name)} · ${E(field.text)}</span></button>`).join('')}</section>`:'';
     const usageMarkup=usage.length?`<section class="washer-usage" aria-label="用量与概览"><span class="washer-label">${c.metrics?'设备概览':v.power?'用量与功率':'本次用量'}</span><div class="metric-grid" style="--metrics:${usage.length}">${usage.map(m=>`<div class="metric"><span class="metric-label">${E(m.name)}</span><span class="metric-value">${E(v.online?m.text:'—')} <span class="metric-unit">${E(v.online?m.unit:'')}</span></span></div>`).join('')}</div></section>`:'';
-    return `<ha-card class="washer-card" style="--accent:var(--soft-${v.accent});--washer-action:${v.accent==='warm'?'#966022':'#286fc4'}" aria-label="${E(v.name)}">
+    const phase=detail||w.phase!==w.status?w.phase:'';
+    const programMarkup=program?`<button class="washer-program" data-info="${E(program.entity)}"><span><span class="washer-label">当前程序</span><strong>${E(program.valid?program.text:'程序未知')}</strong></span><span class="washer-chevron" aria-hidden="true">›</span></button>`:'';
+    const artClasses=`hero ${!v.online?'offline':v.off?'inactive':''}`;
+    const picture=art.replace('viewBox="0 0 320 210"','viewBox="65 0 195 210"');
+    const illustration=detail?`<div class="${artClasses}" aria-hidden="true">${picture}</div>`:
+      `<button class="${artClasses}" data-info aria-label="查看${E(v.name)}详情">${picture}</button>`;
+    return `<ha-card class="washer-card ${detail?'':'dashboard-card'}" style="--accent:var(--soft-${v.accent});--washer-action:${v.accent==='warm'?'#966022':'#286fc4'}" aria-label="${E(v.name)}">
       <header class="header"><div class="identity"><button class="name" data-info>${E(v.name)}</button><div class="room" title="${E(v.room)}">${E(v.room)}</div></div><span class="status ${!v.online||v.off||/待机|暂停/.test(w.status)?'neutral':''}">${E(w.status)}</span>${this._detailsButton('查看'+v.name+'详情')}</header>
       ${w.alerts.length?`<div class="washer-alert" role="alert">${icon('mdi:alert-circle-outline')}<span>${E(w.alerts.map(f=>f.name+' · '+f.text).join('，'))}</span></div>`:''}
       <section class="washer-overview" aria-label="洗涤概况">
-        <button class="washer-program" data-info="${E(program?.entity||c.entity)}"><span><span class="washer-label">当前程序</span><strong>${E(program?.valid?program.text:program?'程序未知':'洗衣概况')}</strong></span><span class="washer-chevron" aria-hidden="true">›</span></button>
-        <div class="washer-hero-row"><button class="hero ${!v.online?'offline':v.off?'inactive':''}" data-info aria-label="查看${E(v.name)}详情">${art.replace('viewBox="0 0 320 210"','viewBox="65 0 195 210"')}</button><div class="washer-countdown"><span class="washer-label">${E(c.primary_label||'剩余时间')}</span><div class="washer-time ${remaining.length>5?'long':''}">${E(remaining)}${w.hasRemaining&&v.primary.number!==null?`<span>${E(unit)}</span>`:''}</div><span class="washer-time-note">${!v.online?'等待设备连接':remaining==='—'?'等待设备上报':c.read_only?'只读展示':'设备实时读数'}</span></div></div>
-        <div class="washer-progress-label"><span>${icon('mdi:progress-clock')}${E(w.phase)}</span><span>${progress===null?'':`${progress}%`}</span></div>
+        <div class="washer-hero-row"><div class="washer-countdown">${programMarkup}<span class="washer-label">${E(c.primary_label||'剩余时间')}</span><div class="washer-time ${remaining.length>5?'long':''}">${E(remaining)}${w.hasRemaining&&v.primary.number!==null?`<span>${E(unit)}</span>`:''}</div></div>${illustration}</div>
+        ${phase||progress!==null?`<div class="washer-progress-label"><span>${phase?icon('mdi:progress-clock')+E(phase):'洗涤进度'}</span><span>${progress===null?'':`${progress}%`}</span></div>`:''}
         ${progress!==null?`<div class="washer-progress" role="progressbar" aria-label="洗涤进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><span style="width:${progress}%"></span></div>`:''}
       </section>
       ${c.compact?'':quickMarkup}
@@ -1071,7 +1521,53 @@ class SoftHomeCard extends HTMLElement {
       ${this._error?`<div class="error" role="alert">${E(this._error)}</div>`:''}
     </ha-card>`;
   }
-  _render(){if(!this._hass||!this._config||this._interaction)return;const c=this._config,E=escapeHTML;
+  _genericMarkup(v,art,extras){
+    const c=this._config,E=escapeHTML,detail=this._detailLayout;
+    const {domain,controls}=v.caps;
+    const primaryControl={climate:'temperature',water_heater:'temperature',media_player:'volume',fan:'percentage',light:'brightness',cover:'position',number:'number',input_number:'number'}[domain];
+    const customPrimary=c.primary_entity||c.primary_attribute;
+    const featured=customPrimary?null:controls.find(control=>control.id===primaryControl);
+    const hasReading=v.primary.number!==null||customPrimary&&!['—','ON','OFF'].includes(v.primary.text);
+    const showPrimary=hasReading&&!featured;
+    const title=domain==='media_player'&&v.online?this._hass.states[c.entity]?.attributes?.media_title:'';
+    const action=v.online&&!c.read_only&&v.summary!==v.status?v.summary:'';
+    const hasPrimary=featured||showPrimary||title;
+    const modeShowsStatus=domain==='climate'&&controls.some(control=>control.id==='mode'&&control.options.includes(control.value));
+    const headerStatus=!detail&&hasPrimary&&(modeShowsStatus?action:v.status);
+    const bodyStatus=detail&&hasPrimary?[modeShowsStatus?'':v.status,action].filter(Boolean).join(' · '):headerStatus===action?'':action;
+    const controlMarkup=controls.filter(control=>control!==featured).map(control=>this._control(control)).join('');
+    const showSecondary=v.secondary?.valid&&v.online;
+    const metrics=v.metrics.filter(metric=>c.metrics||(
+      !(['设备状态','运行状态'].includes(metric.name)&&(metric.text===v.status||metric.text===action))&&
+      !(showPrimary&&metric.name===v.primary.label&&metric.text===v.primary.text&&metric.unit===v.primary.unit)&&
+      !(title&&metric.name==='正在播放')&&
+      !(showSecondary&&metric.name==='辅助读数')&&
+      !(v.power&&metric.name==='当前功率')&&
+      !controls.some(control=>control.label===metric.name)
+    ));
+    const primary=showPrimary?`<span class="generic-kicker">${E(v.primary.label)}</span><strong class="generic-value ${v.primary.number===null?'textual':''}">${E(v.primary.text)}<small>${E(v.primary.unit)}</small></strong>`:'';
+    const artwork=detail?`<div class="hero ${!v.online?'offline':v.off?'inactive':''}" aria-hidden="true">${art}</div>`:
+      `<button class="hero ${!v.online?'offline':v.off?'inactive':''}" data-info aria-label="查看${E(v.name)}详情">${art}</button>`;
+    const ratio=v.primary.ratio===null?null:Math.round(v.primary.ratio*100);
+    return `<ha-card class="generic-card ${E(c.device)}-card ${detail?'':'dashboard-card'}" style="--accent:var(--soft-${v.accent})" aria-label="${E(v.name)}">
+      <header class="header"><div class="identity"><button class="name" data-info>${E(v.name)}</button><div class="room" title="${E(v.room)}">${E(v.room)}</div></div>
+      ${headerStatus?`<span class="status ${!v.online||v.off?'neutral':''}" title="${E(headerStatus)}">${E(headerStatus)}</span>`:''}${v.caps.power?this._powerButton(v):''}${this._detailsButton()}</header>
+      <section class="generic-overview"><div>
+        ${title?`<strong class="generic-value textual">${E(title)}</strong>`:''}
+        ${primary}
+        ${featured?`<div class="card-main-control">${this._control(featured)}</div>`:''}
+        ${!hasPrimary?`<strong class="generic-value textual">${E(v.status)}</strong>`:''}
+        ${bodyStatus?`<span class="generic-state">${E(bodyStatus)}</span>`:''}
+      </div>${artwork}</section>
+      ${c.progress_entity&&ratio!==null?`<div class="generic-progress" role="progressbar" aria-label="运行进度" aria-valuenow="${ratio}" aria-valuemin="0" aria-valuemax="100"><div class="control-label"><span>运行进度</span><output>${ratio}%</output></div><div class="generic-progress-track"><span style="width:${ratio}%"></span></div></div>`:''}
+      ${controlMarkup||extras?`<section class="panel">${controlMarkup?`<div class="controls">${controlMarkup}</div>`:''}${extras?`<div class="extra">${extras}</div>`:''}</section>`:''}
+      ${showSecondary?`<p class="generic-reading"><span>${E(v.secondary.name)}</span><strong>${E(v.secondary.text+' '+v.secondary.unit)}</strong></p>`:''}
+      ${v.power?`<p class="generic-reading"><span>当前功率</span><strong>${E(v.power.text+' '+v.power.unit)}</strong></p>`:''}
+      ${c.show_stats&&metrics.length?`<section class="stats metric-summary" aria-label="设备读数"><div class="metric-grid" style="--metrics:${metrics.length}">${metrics.map(m=>`<div class="metric"><span class="metric-label" title="${E(m.name)}">${E(m.name)}</span><span class="metric-value">${E(m.text)} <span class="metric-unit">${E(m.unit)}</span></span></div>`).join('')}</div></section>`:''}
+      ${this._busy.size?'<div class="busy" role="status">正在发送操作…</div>':''}
+      ${this._error?`<div class="error" role="alert">${E(this._error)}</div>`:''}</ha-card>`;
+  }
+  _render(){if(!this._hass||!this._config||this._interaction||this._snapshotDialog?.open)return;const c=this._config,E=escapeHTML;
     this.toggleAttribute('compact',c.compact===true);
     if(!c.entity){
       this.toggleAttribute('dark',c.theme==='dark'||c.theme==='auto'&&!!this._hass.themes?.darkMode);
@@ -1079,36 +1575,34 @@ class SoftHomeCard extends HTMLElement {
       this._lastRender='';return;
     }
     const v=buildView(this._hass,c);
+    if(c.device==='door_lock'&&c.features?.event&&v.online){
+      const event=this._hass.states?.[c.features.event];
+      if(doorEventLabel(event))this._lastDoorEvent=event;
+      if(!this._history&&this._hass.callApi)this._loadHistory();
+    }
     const dark=c.theme==='dark'||(c.theme==='auto'&&!!this._hass.themes?.darkMode);this.toggleAttribute('dark',dark);
     const w=c.device==='washing_machine'?washerView(this._hass,c,v):null;
-    const renderKey=JSON.stringify([v,w,c,Object.values(c.features||{}).map(id=>this._hass.states?.[id]),this._hass.states?.[c.entity],onvifPtzAvailable(this._hass,c),this._history,this._historyOpen,this._live,[...this._busy],this._error,dark]);if(renderKey===this._lastRender)return;this._lastRender=renderKey;
+    const orviboDeviceId=!c.read_only&&!c.features?.temporary_code&&!c.features?.authorizations?orviboLockDevice(this._hass,c,v,'list_temp_passwords'):'';
+    this._syncSnapshotArchive(c,v);
+    const archive=this._snapshotArchive;
+    const renderKey=JSON.stringify([v,w,c,Object.values(c.features||{}).map(id=>this._hass.states?.[id]),this._hass.states?.[c.entity],onvifPtzAvailable(this._hass,c),orviboDeviceId,archive?.key,archive?.loading,archive?.items,archive?.error,this._history,this._historyOpen,this._live,this._ptzLocked,[...this._busy],this._error,dark]);if(renderKey===this._lastRender)return;this._lastRender=renderKey;
     const focused=this.shadowRoot.activeElement;
     const focusKind=focused?.hasAttribute('data-control')?'control':'command',focusKey=focused?.dataset?.[focusKind];
     const focusIndex=focusKey?[...this.shadowRoot.querySelectorAll(`[data-${focusKind}]`)].filter(el=>el.dataset[focusKind]===focusKey).indexOf(focused):-1;
-    const transientFocus=['data-live','data-history','data-history-refresh','data-device-info'].find(attribute=>focused?.hasAttribute(attribute));
+    const transientFocus=['data-live','data-history','data-history-refresh','data-device-info','data-snapshot','data-snapshot-refresh'].find(attribute=>focused?.hasAttribute(attribute));
     const washerFocus=transientFocus?null:focused?.hasAttribute('data-washer')?['data-washer',focused.dataset.washer]:focused?.hasAttribute('data-info')?['data-info',focused.dataset.info]:focused?.matches('summary')?['summary',null]:null;
-    const value=v.primary.text,unit=v.primary.unit;
-    const primaryString=value+(unit?` ${unit}`:'');
-    let art=ART[c.device];
-    art=art.replace(/(<text\b[^>]*data-readout="(\d+)"[^>]*>)[\s\S]*?(<\/text>)/g,(_,open,index,close)=>open+E(index==='0'?primaryString:(v.secondary?.valid?`${v.secondary.text} ${v.secondary.unit}`:'—'))+close);
+    const art=ART[c.device].replace(/<text\b[^>]*data-readout="\d+"[^>]*>[\s\S]*?<\/text>/g,'');
     const actionButtons=(c.actions||[]).map((a,i)=>`<button data-action="${i}" ${this._busy.has('action-'+i)||a.action!=='more-info'&&(!v.online||c.read_only)?'disabled':''}>${E(a.label)}</button>`).join('');
     const auxButtons=v.auxiliary.map((a,i)=>`<button data-aux="${i}" class="${a.on?'active':''}" title="${E(a.state)}" ${a.disabled||this._busy.has('aux-'+i)?'disabled':''}>${E(a.name)}</button>`).join('');
-    const deviceMarkup=!w?deviceLayout(this,v,art,auxButtons+actionButtons):'';
+    const deviceMarkup=!w?deviceLayout(this,v,art,auxButtons+actionButtons,orviboDeviceId):'';
     const openedSections=new Set([...this.shadowRoot.querySelectorAll('details[data-device-section][open]')].map(el=>el.dataset.deviceSection));
     const featureFocus=focused?.hasAttribute('data-feature')?focused.dataset.feature:null;
     const historyScrollTop=this.shadowRoot.querySelector('.history-list')?.scrollTop;
-    this.shadowRoot.innerHTML=w?`<style>${CARD_CSS}${WASHER_CSS}</style>${this._washerMarkup(v,w,art,auxButtons+actionButtons)}`:deviceMarkup?`<style>${CARD_CSS}${DEVICE_CSS}</style>${deviceMarkup}`:`<style>${CARD_CSS}</style><ha-card class="generic-card" style="--accent:var(--soft-${v.accent})" aria-label="${E(v.name)}">
-      <header class="header"><button class="icon-button device-icon" data-info title="查看设备详情" aria-label="查看${E(v.name)}详情"><ha-icon icon="${v.icon}"></ha-icon></button><div class="identity"><button class="name" data-info>${E(v.name)}</button><div class="room" title="${E(v.room)}">${E(v.room)}</div></div><span class="status ${!v.online||v.off?'neutral':''}" title="${E(v.status)}">${E(v.status)}</span>${v.caps.power?`<button class="icon-button" data-command="power" aria-label="${v.off?'开启':'关闭'}" ${this._busy.has('power')?'disabled':''}><ha-icon icon="mdi:power" aria-hidden="true"></ha-icon></button>`:''}${this._detailsButton()}</header>
-      <section class="generic-overview"><div><span class="generic-kicker">${E(v.primary.label)}</span><strong class="generic-value ${value.length>5||['ON','OFF'].includes(value)?'textual':''}">${E(['ON','OFF'].includes(value)?v.status:value)}<small>${E(unit)}</small></strong><span class="generic-state">${E(v.status)}</span></div><button class="hero ${!v.online?'offline':v.off?'inactive':''}" data-info aria-label="查看${E(v.name)}详情">${art}</button></section>
-      ${c.progress_entity&&v.primary.ratio!==null?`<div class="generic-progress" role="progressbar" aria-label="运行进度" aria-valuenow="${Math.round(v.primary.ratio*100)}" aria-valuemin="0" aria-valuemax="100"><div class="control-label"><span>运行进度</span><output>${Math.round(v.primary.ratio*100)}%</output></div><div class="generic-progress-track"><span style="width:${v.primary.ratio*100}%"></span></div></div>`:''}
-      <section class="panel">
-      <div class="main-info"><p class="main-title">${E(v.summary)}</p><p class="summary">${E(v.secondary?.valid?`${v.secondary.name} · ${v.secondary.text} ${v.secondary.unit}`:v.primary.label)}</p>
-      <div class="controls">${v.caps.controls.map(control=>this._control(control)).join('')}</div>
-      ${v.power?`<div class="power-reading"><span>当前功率</span><strong>${E(v.power.text)} ${E(v.power.unit)}</strong></div>`:''}
-      ${this._busy.size?'<div class="busy" role="status">正在发送操作…</div>':''}</div>
-      ${auxButtons||actionButtons?`<div class="extra">${auxButtons}${actionButtons}</div>`:''}</section>
-      ${c.show_stats&&v.metrics.length?`<section class="stats"><div class="stats-title">设备概览</div><div class="metric-grid" style="--metrics:${v.metrics.length}">${v.metrics.map(m=>`<div class="metric"><span class="metric-label" title="${E(m.name)}">${E(m.name)}</span><span class="metric-value">${E(m.text)} <span class="metric-unit">${E(m.unit)}</span></span></div>`).join('')}</div></section>`:''}
-      ${this._error?`<div class="error" role="alert">${E(this._error)}</div>`:''}</ha-card>`;
+    const snapshotScrollLeft=this.shadowRoot.querySelector('.snapshot-strip')?.scrollLeft;
+    const snapshotFocus=focused?.dataset.archiveSnapshot;
+    this.shadowRoot.innerHTML=w?`<style>${CARD_CSS}${WASHER_CSS}</style>${this._washerMarkup(v,w,art,auxButtons+actionButtons)}`:
+      deviceMarkup?`<style>${CARD_CSS}${DEVICE_CSS}</style>${deviceMarkup}`:
+      `<style>${CARD_CSS}</style>${this._genericMarkup(v,art,auxButtons+actionButtons)}`;
     if(c.compact){const style=document.createElement('style');style.textContent=COMPACT_CSS;this.shadowRoot.append(style);}
     const motion=deviceMotion(this._hass,c,v,w);
     if(motion!==this._motion){this._motion=motion;this._motionSince=performance.now();}
@@ -1128,11 +1622,17 @@ class SoftHomeCard extends HTMLElement {
     if(featureFocus)[...this.shadowRoot.querySelectorAll('[data-feature]')].find(el=>el.dataset.feature===featureFocus&&!el.disabled)?.focus({preventScroll:true});
     const historyList=this.shadowRoot.querySelector('.history-list');
     if(historyScrollTop&&historyList)historyList.scrollTop=historyScrollTop;
+    const snapshotStrip=this.shadowRoot.querySelector('.snapshot-strip');
+    if(snapshotScrollLeft&&snapshotStrip)snapshotStrip.scrollLeft=snapshotScrollLeft;
+    if(snapshotFocus)[...snapshotStrip?.querySelectorAll('[data-archive-snapshot]')||[]].find(el=>el.dataset.archiveSnapshot===snapshotFocus)?.focus({preventScroll:true});
+    this._observeSnapshotThumbnails(snapshotStrip);
     this._syncCameraStream(this.shadowRoot.querySelector('slot[name="camera-stream"]')!==null);
+    this._syncOrviboLockAccess();
   }
   _input(event){const input=event.target,id=input.dataset.control;if(!id||input.type!=='range')return;this._interaction=true;
     const control=buildView(this._hass,this._config).caps.controls.find(x=>x.id===id);const output=this.shadowRoot.querySelector(`[data-output="${id}"]`);
     if(output&&control)output.textContent=`${input.value} ${control.unit}`;
+    if(control)input.style.setProperty('--range-progress',this._rangeProgress(control,input.valueAsNumber)+'%');
     input.setAttribute('aria-valuetext',`${input.value} ${control?.unit||''}`);
   }
   _change(event){const input=event.target,id=input.dataset.control;if(!id)return;this._interaction=false;this._execute(id,()=>commandFor(this._hass,this._config,id,input.value));}
@@ -1140,6 +1640,8 @@ class SoftHomeCard extends HTMLElement {
     if(button.hasAttribute('data-history')){this._historyOpen=!this._historyOpen;if(this._historyOpen&&!this._history)this._loadHistory();this._lastRender='';this._schedule();return;}
     if(button.hasAttribute('data-history-refresh')){this._historyOpen=true;this._loadHistory();return;}
     if(button.hasAttribute('data-live')){if(!customElements.get('ha-camera-stream'))return this._info();this._live=!this._live;this._lastRender='';this._schedule();return;}
+    if(button.hasAttribute('data-snapshot')||button.hasAttribute('data-archive-snapshot'))return this._showSnapshot(button);
+    if(button.hasAttribute('data-snapshot-refresh')){if(this._snapshotArchive&&!this._snapshotArchive.loading)this._loadSnapshotArchive(this._snapshotArchive);return;}
     if(button.hasAttribute('data-info'))return this._info(button.dataset.info||undefined);
     if(button.dataset.washer)return this._execute('washer-'+button.dataset.washer,()=>washerCommand(this._hass,this._config,button.dataset.washer));
     if(button.dataset.feature){
@@ -1166,9 +1668,15 @@ class SoftHomeCard extends HTMLElement {
     }catch(error){request.error=error?.message||'暂时无法读取记录，请在 HA 详情中查看。';}
     finally{request.loading=false;if(this._history===request){this._lastRender='';this._schedule();}}
   }
-  async _execute(key,makeCommand){if(this._busy.has(key))return;
+  async _execute(key,makeCommand){
+    const isPtz=key==='camera-ptz';
+    if(isPtz?this._ptzLocked:this._busy.has(key))return;
     try{let command=makeCommand();if(command.moreInfo)return this._info(command.moreInfo);
       if(command.confirmation){if(!window.confirm(typeof command.confirmation==='string'?command.confirmation:'执行此操作？'))return;command=makeCommand();}
+      if(isPtz){
+        this._ptzCoolingDown=true;
+        setTimeout(()=>{this._ptzCoolingDown=false;this._schedule();},CAMERA_PTZ_DEBOUNCE_MS);
+      }
       this._error='';this._busy.add(key);this._schedule();
       await this._hass.callService(command.domain,command.service,command.data,command.target);
     }catch(error){this._error=error?.message||String(error)||'操作失败，请检查设备连接。';}
@@ -1308,28 +1816,210 @@ function moreInfoExtraCommand(hass,config,id,input) {
 }
 
 const MORE_INFO_CSS = `
-:host{--mi-bg:#f8fbff;--mi-inset:#e6eef8;--mi-text:#243a55;--mi-muted:#596f8a;--mi-line:#d7e2ef;--mi-edge:#fff;--mi-blue:#286abc;--mi-green:#2c7966;--mi-status:#e8f4ef;--mi-error:#b64035;--mi-shadow:5px 6px 18px #7892b01a,-4px -4px 12px #ffffffb3;font-family:var(--primary-font-family,"Microsoft YaHei","PingFang SC",system-ui,sans-serif)}
-:host([dark]){--mi-bg:#243449;--mi-inset:#202d40;--mi-text:#ecf3fc;--mi-muted:#b5c5da;--mi-line:#3b506a;--mi-edge:#40536c;--mi-blue:#93c5fd;--mi-green:#8cdbbb;--mi-status:#25483e;--mi-error:#ffb4a9;--mi-shadow:5px 6px 18px #08101e30,-4px -4px 12px #53637a12}
-*{box-sizing:border-box}dialog{color:var(--mi-text);background:var(--mi-bg);border:1px solid var(--mi-edge);border-radius:28px;box-shadow:0 24px 90px #08101e38;padding:0;width:min(600px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 48px);overflow:auto;font:inherit;overscroll-behavior:contain;color-scheme:light}dialog.dark{color-scheme:dark}dialog::backdrop{background:#08101e55;backdrop-filter:blur(5px)}button,input,select{font:inherit;color:inherit}button{cursor:pointer;min-height:44px;transition:background .18s,border-color .18s;touch-action:manipulation}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--mi-blue);outline-offset:3px}button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}.dialog-header{display:flex;align-items:center;gap:12px;padding:25px 26px 18px}.heading{flex:1;min-width:0}.eyebrow{margin:0 0 5px;font-size:10px;color:var(--mi-muted);letter-spacing:.6px;overflow-wrap:anywhere}h2{font-size:22px;font-weight:650;line-height:1.4;margin:0;overflow-wrap:anywhere}.icon-button{border:1px solid var(--mi-line);border-radius:14px;width:44px;height:44px;display:grid;place-items:center;flex-shrink:0;background:var(--mi-bg);color:var(--mi-blue)}.icon-button:hover{background:var(--mi-inset)}.close{font-size:26px;font-weight:350}.power.active{background:var(--mi-blue);color:var(--mi-bg);border-color:var(--mi-blue)}ha-icon{--mdc-icon-size:20px;display:inline-flex}.status-row{display:flex;align-items:center;gap:9px;margin:0 26px 18px;font-size:11px;color:var(--mi-muted)}.status-pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:5px 10px;background:var(--mi-status);color:var(--mi-green)}.status-pill:before{content:'';width:5px;height:5px;border-radius:50%;background:currentColor}.status-pill.neutral{background:var(--mi-inset);color:var(--mi-muted)}.status-note{font-size:10px}.content{padding:0 26px 24px}.panel-host{min-width:0}.extras{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:18px}.extras:empty{display:none}.extra-control{display:flex;flex-direction:column;gap:8px;font-size:11px;color:var(--mi-muted);min-width:0}.extra-control select,.extra-control input{background:var(--mi-bg);border:1px solid var(--mi-line);border-radius:12px;min-height:44px;width:100%;padding:9px 11px;color:var(--mi-text)}.extra-input{display:flex;align-items:center;gap:7px}.extra-input input{min-width:0}.extra-input span{font-size:11px;white-space:nowrap}.detail-error{font-size:12px;line-height:1.6;color:var(--mi-error);padding:12px;border:1px solid var(--mi-error);border-radius:12px;margin:16px 0 0}.native-button{display:flex;align-items:center;gap:6px;border:1px solid var(--mi-line);border-radius:12px;padding:8px 12px;background:transparent;color:var(--mi-blue);font-size:11px;white-space:nowrap}.native-button:hover{background:var(--mi-inset)}[hidden]{display:none!important}
-dialog[open]{display:flex;flex-direction:column}.dialog-header,.status-row{flex-shrink:0}.content{flex:1;min-height:0;overflow-y:auto;padding-bottom:18px;scrollbar-width:thin;scrollbar-color:var(--mi-line) transparent}
-@media(max-width:500px){dialog{width:calc(100vw - 20px);max-height:calc(100dvh - 24px);border-radius:24px}.dialog-header{padding:20px 18px 16px;gap:8px}h2{font-size:19px}.eyebrow{font-size:9px}.status-row{margin:0 18px 16px;flex-wrap:wrap}.content{padding:0 18px 20px}.extras{gap:10px}.native-button{font-size:10px;padding-inline:10px}}
-@media(prefers-reduced-motion:reduce){*,*:before{transition:none!important}}
-.native-history{min-width:0;margin-top:18px}.native-history>ha-more-info-history-and-logbook,.native-history>ha-more-info-history,.native-history>ha-more-info-logbook{display:block;min-width:0}.native-history>ha-more-info-logbook{margin-top:20px}.history-message{font-size:12px;line-height:1.8;color:var(--mi-muted);margin:0 0 10px}
+:host {
+  --mi-bg:#f8fbff;--mi-inset:#e9f0f9;--mi-text:#243a55;--mi-muted:#596f8a;
+  --mi-line:#d7e2ef;--mi-edge:#fff;--mi-blue:#286abc;--mi-green:#2c7966;--mi-error:#b64035;
+  font-family:var(--primary-font-family,"Microsoft YaHei","PingFang SC",system-ui,sans-serif);
+}
+:host([dark]) {
+  --mi-bg:#243449;--mi-inset:#202d40;--mi-text:#ecf3fc;--mi-muted:#b5c5da;
+  --mi-line:#3b506a;--mi-edge:#40536c;--mi-blue:#93c5fd;--mi-green:#8cdbbb;--mi-error:#ffb4a9;
+}
+*{box-sizing:border-box}
+dialog {
+  --gutter:24px;
+  color:var(--mi-text);background:var(--mi-bg);border:1px solid var(--mi-edge);border-radius:28px;
+  box-shadow:0 24px 90px #08101e38;padding:0;width:min(600px,calc(100vw - 32px));max-width:none;
+  max-height:calc(100dvh - 48px);overflow:hidden;font:inherit;color-scheme:light;
+}
+dialog[open]{display:flex;flex-direction:column}
+dialog.dark{color-scheme:dark}
+dialog::backdrop{background:#08101e55;backdrop-filter:blur(5px)}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;min-height:44px;transition:background .18s,border-color .18s;touch-action:manipulation}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--mi-blue);outline-offset:2px}
+button:disabled,input:disabled,select:disabled{opacity:.5;cursor:not-allowed}
+.dialog-header{display:flex;align-items:center;flex-shrink:0;gap:4px;padding:18px var(--gutter) 14px}
+.heading{flex:1;min-width:0;padding-inline-end:8px}
+.heading-meta,.title-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
+.heading-meta{margin-bottom:3px}
+.eyebrow{margin:0;font-size:11px;color:var(--mi-muted);overflow-wrap:anywhere}
+h2{font-size:22px;font-weight:700;line-height:1.35;margin:0;overflow-wrap:anywhere}
+h2:focus{outline:none}
+.icon-button {
+  border:1px solid transparent;border-radius:14px;width:44px;height:44px;display:grid;place-items:center;
+  flex-shrink:0;background:transparent;color:var(--mi-muted);padding:0;
+}
+.icon-button:hover{background:var(--mi-inset);color:var(--mi-text)}
+.icon-button.close{font-size:25px;line-height:1;font-weight:400}
+.icon-button.power{border-color:var(--mi-line);color:var(--mi-blue);margin-inline-end:2px}
+.icon-button.power.active{background:var(--mi-blue);color:var(--mi-bg);border-color:var(--mi-blue)}
+ha-icon{--mdc-icon-size:20px;display:inline-flex}
+.status-pill,.dialog-battery{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--mi-muted)}
+.status-pill{color:var(--mi-green);overflow-wrap:anywhere}
+.status-pill::before{content:'';width:6px;height:6px;flex:none;border-radius:50%;background:currentColor}
+.status-pill.neutral{color:var(--mi-muted)}
+.dialog-battery ha-icon{--mdc-icon-size:15px;color:var(--mi-green)}
+.dialog-battery strong{color:var(--mi-text);font-variant-numeric:tabular-nums}
+.content{flex:1;min-height:0;overflow-y:auto;padding:4px var(--gutter) 20px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--mi-line) transparent}
+.panel-host{min-width:0}
+.door-lock-dialog{margin-block:24px auto}
+.door-lock-dialog .content{overflow-anchor:none;scrollbar-gutter:stable}
+.extras{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}
+.extras[slot]{display:contents}
+.extras:empty{display:none}
+.extra-control{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--mi-muted);min-width:0}
+.extra-control select,.extra-control input{background:var(--mi-bg);border:1px solid var(--mi-line);border-radius:12px;min-height:44px;width:100%;padding:8px 10px;color:var(--mi-text);font-size:13px}
+.extra-input{display:flex;align-items:center;gap:7px}
+.extra-input input{min-width:0}
+.extra-input span{font-size:11px;white-space:nowrap}
+.detail-error{font-size:12px;line-height:1.6;color:var(--mi-error);padding:12px;border:1px solid var(--mi-error);border-radius:12px;margin:16px 0 0}
+.native-button{display:flex;align-items:center;gap:6px;border:1px solid var(--mi-line);border-radius:12px;padding:8px 12px;background:transparent;color:var(--mi-blue);font-size:12px}
+.native-button:hover{background:var(--mi-inset)}
+.native-history{min-width:0;margin-top:14px;padding-top:6px;border-top:1px solid var(--mi-line)}
+.native-history>ha-more-info-history-and-logbook,.native-history>ha-more-info-history,.native-history>ha-more-info-logbook{display:block;min-width:0}
+.native-history>ha-more-info-logbook{margin-top:20px}
+.history-message{font-size:12px;line-height:1.8;color:var(--mi-muted);margin:8px 0 10px}
+[hidden]{display:none!important}
+@media(max-width:500px){
+  dialog{--gutter:16px;width:calc(100vw - 20px);max-height:calc(100dvh - 24px);border-radius:24px}
+  .dialog-header{padding-block:14px 12px;gap:0}
+  .heading{padding-inline-end:4px}
+  h2{font-size:19px}
+  .title-row{gap:3px 7px}
+  .door-lock-dialog{margin-block-start:12px}
+}
+@media(prefers-reduced-motion:reduce){*,*::before{transition:none!important}}
 `;
 
 const MORE_INFO_PANEL_CSS = `
-.camera-preview{margin-top:0}
-.generic-detail.child-lock-detail{position:relative;padding:24px 24px 24px 90px}.child-lock-symbol{position:absolute;top:25px;left:22px;width:46px;height:46px;display:grid;place-items:center;border-radius:15px;background:var(--soft-line);color:var(--soft-muted)}.child-lock-symbol ha-icon{--mdc-icon-size:28px}.child-lock-detail.enabled .child-lock-symbol{background:var(--soft-status);color:var(--soft-green)}.generic-detail.child-lock-detail .generic-detail-value{font-size:24px}.child-lock-detail .controls{margin-left:-66px;margin-top:20px}.child-lock-description{font-size:11px}
-:host .camera-card>.camera-preview{margin-top:0}
-:host .climate-overview{min-height:130px;padding:14px 18px;margin-bottom:14px}:host .climate-overview .hero{height:110px}:host .air_conditioner-card>.control-surface{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px 14px}:host .air_conditioner-card>.control-surface>:first-child,:host .air_conditioner-card .mode-chips{grid-column:1/-1}:host .air_conditioner-card .mode-chips{padding-top:10px}:host .air_conditioner-card>.environment-readings{margin:12px 0}:host [data-more-info-advanced]{margin-top:10px}:host [data-more-info-advanced]>summary{font-size:11px;min-height:44px}:host .climate-overview .device-value{font-size:46px}
-:host{display:block;--accent:var(--soft-blue)}ha-card{border:0!important;border-radius:0!important;padding:0!important;background:transparent!important;box-shadow:none!important;overflow:visible}.header{display:none!important}.device-overview,.fridge-overview,.washer-overview,.cover-overview{margin-top:0!important}.generic-detail{padding:22px;border-radius:22px;background:var(--soft-bg);border:1px solid var(--soft-line);margin-bottom:18px}.generic-detail-label{font-size:11px;color:var(--soft-muted)}.generic-detail-value{display:block;font-size:42px;font-weight:600;line-height:1.6;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.generic-detail-value.textual{font-size:26px}.generic-detail-value small{font-size:14px;font-weight:400;color:var(--soft-muted);margin-left:5px}.generic-detail .controls{margin-top:18px}.entity-attributes{margin-top:18px;border-top:1px solid var(--soft-line);padding-top:15px}.entity-attributes summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-size:12px;color:var(--soft-muted)}.entity-attributes dl{margin:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:10px 16px;font-size:11px}.entity-attributes dt{color:var(--soft-muted);overflow-wrap:anywhere}.entity-attributes dd{margin:0;text-align:right;overflow-wrap:anywhere}.generic-detail .button-row{flex-wrap:wrap}.generic-detail .button-row button{flex:1 1 90px}
+:host{display:block;--accent:var(--soft-blue)}
+ha-card{border:0!important;border-radius:0!important;padding:0!important;background:transparent!important;box-shadow:none!important;overflow:visible}
+.header{display:none!important}
+.availability-note,.device-alert{margin:0 0 10px}
+.device-overview,.fridge-overview,.washer-overview,.cover-overview,.camera-preview,.generic-overview,.lock-overview,.sensor-overview{margin-top:0}
+.device-overview,.cover-overview,.generic-overview {
+  --detail-tint:var(--accent);
+  padding:16px 18px;gap:16px;margin-bottom:12px;border-radius:20px;
+  background:linear-gradient(120deg,color-mix(in srgb,var(--detail-tint),var(--soft-bg) 91%),var(--soft-bg));
+  border:1px solid color-mix(in srgb,var(--detail-tint),var(--soft-line) 88%);
+}
+.device-overview .hero,.cover-overview .hero,.generic-overview .hero{height:116px;padding:0;background:none;min-width:0}
+.generic-overview{min-height:0}
+.generic-card .panel{padding:0;background:transparent;border:0;box-shadow:none}
+.device-overview>div,.control-surface>*,.climate-options>*{min-width:0}
+.control-surface,.climate-options .mode-chips{background:transparent;border:0;box-shadow:none;padding:0}
+.control-surface .control-label,.climate-target .control-label,.light-level .control-label,.position-control .control-label{font-size:12px}
+.device-card .control-label output{font-variant-numeric:tabular-nums}
+.device-card .select-control{display:flex;flex-direction:column;align-items:stretch;gap:5px;font-size:12px}
+.device-card .select-control select{flex:none;font-size:13px;padding-inline:10px}
+.device-card .mini-reading{align-items:center;justify-content:flex-start;padding:5px 10px;min-height:44px}
+.device-card .mini-reading>span{display:block}
+.environment-readings{gap:0;margin:0 0 12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,84px),1fr))}
+.environment-readings:empty{display:none}
+.device-details{margin-top:12px}
+.device-details summary{font-size:12px}
+.device-details summary>span:last-child{margin-inline-start:auto}
+.device-details[open]>summary>ha-icon[icon="mdi:chevron-down"]{transform:rotate(180deg)}
+.detail-content>.device-details:first-child{margin-top:0}
+.preset-row{gap:4px}
+.preset-row button{border:1px solid var(--soft-line);background:var(--soft-panel);padding-inline:1px}
+.preset-row [aria-pressed=true]{border-color:color-mix(in srgb,var(--accent),var(--soft-line) 60%);box-shadow:none}
+
+:host .climate-overview{grid-template-columns:minmax(0,1fr) minmax(0,48%);min-height:144px;gap:6px}
+.climate-target .control-label{margin-bottom:2px}
+.climate-target .stepper{display:grid;grid-template-columns:repeat(2,minmax(44px,1fr));gap:8px;width:max-content;max-width:100%}
+.climate-target .stepper output{grid-area:1/1/2/3;color:var(--soft-text);text-align:start;font-size:clamp(32px,10cqi,50px);font-weight:680;letter-spacing:-.04em;line-height:1.12}
+.climate-target .stepper button{width:44px;border-radius:14px;box-shadow:none}
+.climate-target .device-note{margin-top:8px}
+.climate-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.climate-options slot{display:contents}
+.climate-options .mode-chips {
+  grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(44px,1fr));gap:4px;
+  padding:4px;background:var(--soft-bg);border:1px solid var(--soft-line);border-radius:15px;
+}
+.mode-chips button{min-width:0;padding:7px 1px;font-size:11px;justify-content:center}
+.mode-chips [aria-pressed=true]{background:var(--soft-panel);box-shadow:0 1px 4px #08101e19;font-weight:650}
+
+.light-overview,.cover-overview{display:grid;grid-template-columns:minmax(0,36%) minmax(0,1fr);align-items:center;min-height:128px}
+.light-overview{--detail-tint:var(--soft-warm)}
+.light-overview:has(.light-level:empty),.cover-overview:has(.position-control:empty){grid-template-columns:1fr}
+.light-overview .hero,.cover-overview .hero{width:100%;margin:0}
+.light-level .control-label output,.position-control .control-label output{font-size:20px;line-height:1}
+.light-level input[type=range],.position-control input[type=range]{margin-bottom:4px}
+.light-controls{gap:6px;padding-top:12px;border-top:1px solid var(--soft-line);border-radius:0}
+.temperature-presets{padding-top:6px;gap:6px;border:0}
+.temperature-presets button{display:grid;grid-template-columns:auto minmax(0,auto);justify-content:center;align-content:center;gap:1px 8px;padding:7px 3px}
+.temperature-presets i{grid-row:span 2;width:18px;height:18px;align-self:center}
+.temperature-presets small{text-align:start}
+.cover-controls .button-row{gap:6px}
+
+.vacuum-overview{min-height:136px}
+.vacuum-overview .cleaning-progress{margin:10px 0 0}
+.vacuum-overview .control-label{font-size:12px}
+.vacuum-controls{gap:8px}
+.lock-summary .lock-art{background:none}
+.lock-safety{column-gap:6px}
+.lock-safety button{padding:0 4px;min-height:44px}
+
+.generic-detail{display:grid;gap:12px;min-width:0}
+.detail-readout{display:flex;align-items:center;gap:14px;padding-block:6px}
+.detail-readout>div{min-width:0}
+.detail-symbol {
+  display:grid;place-items:center;flex:none;width:46px;height:46px;border-radius:15px;
+  background:color-mix(in srgb,var(--soft-blue),var(--soft-bg) 88%);color:var(--soft-blue);
+}
+.detail-symbol ha-icon{--mdc-icon-size:24px}
+.detail-symbol.enabled{background:var(--soft-status);color:var(--soft-green)}
+.generic-detail-label{display:block;font-size:12px;line-height:1.5;color:var(--soft-muted)}
+.generic-detail-value{display:block;font-size:44px;font-weight:680;line-height:1.1;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.generic-detail-value.textual{font-size:22px;line-height:1.3}
+.generic-detail-value small{font-size:16px;font-weight:500;color:var(--soft-muted);margin-inline-start:5px}
+.generic-detail .controls{margin:0}
+.generic-detail .button-row{flex-wrap:wrap}
+.generic-detail .button-row button{flex:1 1 75px;font-size:13px}
+.child-lock-detail .button-row button,.detail-toggle{font-size:13px;font-weight:650;color:var(--soft-blue)}
+.media-title{font-size:18px;line-height:1.4;overflow-wrap:anywhere}
+.generic-detail-value.media-status{font-size:12px;color:var(--soft-muted);font-weight:500;margin-top:3px}
+.generic-detail .media-transport{justify-content:center;gap:12px;border-radius:18px;padding:10px;background:var(--soft-bg)}
+.generic-detail .media-transport button{display:grid;place-items:center;flex:0 0 46px;min-height:46px}
+.media-transport button:is([data-command=media_play],[data-command=media_pause]){background:var(--soft-blue);color:var(--soft-bg);border-color:var(--soft-blue)}
+.media-transport button:is([data-command=media_play],[data-command=media_pause]):hover:not(:disabled){background:color-mix(in srgb,var(--soft-blue),var(--soft-text) 14%)}
+.media-transport ha-icon{--mdc-icon-size:23px}
+.entity-attributes{margin-top:12px;border-top:1px solid var(--soft-line)}
+.entity-attributes summary{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:12px;color:var(--soft-muted)}
+.entity-attributes summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.entity-attributes[open] summary ha-icon{transform:rotate(180deg)}
+.entity-attributes dl{margin:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:8px 12px;font-size:12px}
+.entity-attributes dt{color:var(--soft-muted);overflow-wrap:anywhere}
+.entity-attributes dd{margin:0;text-align:right;overflow-wrap:anywhere}
+
+@container(max-width:430px){
+  .climate-options{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .light-overview,.cover-overview{grid-template-columns:minmax(0,30%) minmax(0,1fr);gap:8px;padding-inline:10px}
+  .lock-summary .device-state{font-size:22px}
+}
+@container(max-width:295px){
+  .light-overview,.cover-overview{grid-template-columns:minmax(0,1fr);gap:0}
+  .light-overview .hero,.cover-overview .hero{height:90px}
+  .device-card .mini-reading{padding-inline:5px}
+  .mini-reading+.mini-reading{border-left:1px solid var(--soft-line);border-top:0}
+  .lock-summary>ha-icon{display:none}
+}
 `;
 
 
 const nativeMoreInfoEvents=new WeakSet();
 const addonKey=Symbol.for('soft-home-more-info');
+const playbackIcons={media_previous_track:'skip-previous',media_play:'play',media_pause:'pause',media_next_track:'skip-next',media_stop:'stop'};
 
 class SoftHomeEntityPanel extends SoftHomeCard {
+  get _detailLayout(){return true;}
+  _control(control){
+    if(control.id!=='media_transport')return super._control(control);
+    return `<div class="button-row media-transport" role="group" aria-label="播放控制">${control.buttons.map(({id,label})=>
+      `<button data-command="${id}" aria-label="${escapeHTML(label)}" title="${escapeHTML(label)}" ${this._busy.has(id)?'disabled':''}><ha-icon icon="mdi:${playbackIcons[id]}" aria-hidden="true"></ha-icon></button>`).join('')}</div>`;
+  }
   _execute(key,makeCommand){
     return super._execute(key,this._config?.lock_kind==='child'?()=>moreInfoCommand(this._hass,this._config,key):makeCommand);
   }
@@ -1339,16 +2029,7 @@ class SoftHomeEntityPanel extends SoftHomeCard {
   _render(){
     if(!this._config||!this._hass||this._interaction)return;
     if(this.rich){
-      const advancedOpen=this.shadowRoot.querySelector('[data-more-info-advanced]')?.open;
       super._render();
-      const card=this.shadowRoot.querySelector('ha-card');
-      if(this._config.device==='air_conditioner'&&card&&!card.querySelector('[data-more-info-advanced]')){
-        const advanced=[...card.children].filter(node=>node.matches('.feature-grid,.device-details'));
-        if(advanced.length){
-          const details=document.createElement('details');details.className='device-details';details.dataset.moreInfoAdvanced='';details.dataset.deviceSection='more-info-advanced';details.open=!!advancedOpen;
-          const summary=document.createElement('summary');summary.textContent='更多设备功能　⌄';details.append(summary,...advanced);card.append(details);
-        }
-      }
       if(!this.shadowRoot.querySelector('[data-more-info-style]')){
         const style=document.createElement('style');style.dataset.moreInfoStyle='';style.textContent=MORE_INFO_PANEL_CSS;this.shadowRoot.append(style);
       }
@@ -1359,20 +2040,41 @@ class SoftHomeEntityPanel extends SoftHomeCard {
     this.toggleAttribute('dark',dark);
     const key=JSON.stringify([state,v,dark,[...this._busy],this._error]);
     if(key===this._lastRender)return;this._lastRender=key;
-    const active=this.shadowRoot.activeElement,focus=active?.dataset.control,attributesOpen=this.shadowRoot.querySelector('details')?.open;
+    const active=this.shadowRoot.activeElement,attributesOpen=this.shadowRoot.querySelector('details')?.open;
     const childLock=c.lock_kind==='child',caps=childLock?moreInfoCapabilities(hass,c):v.caps;
-    const value=!childLock&&v.primary.number!==null?v.primary.text:moreInfoStateLabel(hass,c.entity,c);
+    const domain=DOMAIN(c.entity),media=domain==='media_player',history=moreInfoHasHistory(c.entity);
+    const toggle=!childLock&&['switch','input_boolean'].includes(domain);
+    const primaryControl={number:'number',input_number:'number',select:'option',input_select:'option',media_player:'volume',fan:'percentage',cover:'position'}[domain];
+    const hasPrimaryControl=caps.controls.some(control=>control.id===primaryControl);
+    const numeric=!childLock&&!media&&v.primary.number!==null&&!hasPrimaryControl;
+    const showReadout=!hasPrimaryControl||!['number','option'].includes(primaryControl);
+    const status=moreInfoStateLabel(hass,c.entity,c);
+    const value=numeric?v.primary.text:status;
+    const title=media&&v.online?state?.attributes?.media_title:'';
+    const symbol=childLock?(status==='童锁已开启'?'lock-outline':'lock-open-outline'):
+      ({temperature:'thermometer',humidity:'water-percent'}[state?.attributes?.device_class]||
+      ({event:'history',sensor:'chart-line',binary_sensor:'pulse',media_player:'music-note',switch:'power',input_boolean:'power',fan:'fan',cover:'curtains',button:'gesture-tap-button',input_button:'gesture-tap-button'}[domain]||'tune-variant'));
+    const controls=caps.controls.map(control=>this._control(control)).join('');
+    const power=toggle&&caps.power?`<button class="detail-toggle" data-command="power" ${this._busy.has('power')?'disabled':''}>${v.off?'开启设备':'关闭设备'}</button>`:'';
     const attributes=Object.entries(state?.attributes||{}).filter(([name])=>!['friendly_name','entity_picture','icon'].includes(name)&&!/token|password|secret|auth/i.test(name)).slice(0,32);
     const attrName=name=>{try{return hass.formatEntityAttributeName?.(state,name)||name;}catch{return name;}};
     const attrValue=(name,value)=>{try{return hass.formatEntityAttributeValue?.(state,name)||(typeof value==='object'?JSON.stringify(value):String(value??'—'));}catch{return String(value??'—');}};
     this.shadowRoot.innerHTML=`<style>${CARD_CSS}${MORE_INFO_PANEL_CSS}</style><ha-card>
-      <section class="generic-detail ${childLock?'child-lock-detail '+(value==='童锁已开启'?'enabled':''):''}" ${childLock?'data-lock-kind="child"':''}>${childLock?'<span class="child-lock-symbol"><ha-icon icon="mdi:lock-outline" aria-hidden="true"></ha-icon></span>':''}<span class="generic-detail-label">${E(childLock?'童锁状态':v.primary.number!==null?v.primary.label:'当前状态')}</span><strong class="generic-detail-value ${childLock||v.primary.number===null?'textual':''}">${E(value)}${!childLock&&v.primary.unit?`<small>${E(v.primary.unit)}</small>`:''}</strong>
-      ${childLock?'<p class="summary child-lock-description">设备按键保护 · 防止误触</p>':''}
-      ${!v.online||c.read_only?`<p class="summary" role="status">${c.read_only?'只读模式 · 仅查看设备状态':'当前实体不可操作，请检查设备连接。'}</p>`:''}
-      <div class="controls">${caps.controls.map(control=>this._control(control)).join('')}</div></section>
-      ${attributes.length?`<details class="entity-attributes" ${attributesOpen?'open':''}><summary>状态属性 <span aria-hidden="true">⌄</span></summary><dl>${attributes.map(([name,value])=>`<dt>${E(attrName(name))}</dt><dd>${E(attrValue(name,value))}</dd>`).join('')}</dl></details>`:''}
+      <section class="generic-detail ${childLock?'child-lock-detail':''}" ${childLock?'data-lock-kind="child"':''}>
+        ${showReadout?`<div class="detail-readout"><span class="detail-symbol ${childLock&&status==='童锁已开启'?'enabled':''}"><ha-icon icon="mdi:${symbol}" aria-hidden="true"></ha-icon></span>
+        <div>${numeric||history?`<span class="generic-detail-label">${E(numeric?v.primary.label:'当前状态')}</span>`:''}
+        ${title?`<strong class="media-title">${E(title)}</strong>`:''}
+        <strong class="generic-detail-value ${numeric?'':'textual'} ${title?'media-status':''}">${E(value)}${numeric&&v.primary.unit?`<small>${E(v.primary.unit)}</small>`:''}</strong>
+        ${childLock?'<p class="summary">设备按键保护</p>':''}
+        ${media&&!hasPrimaryControl&&v.primary.number!==null?`<p class="summary">${E(v.primary.label+' '+v.primary.text+' '+v.primary.unit)}</p>`:''}</div></div>`:''}
+        ${c.read_only?'<p class="summary" role="status">只读模式</p>':''}
+        ${controls||power?`<div class="controls">${controls}${power}</div>`:''}</section>
+      <slot name="more-info-history"></slot>
+      ${attributes.length?`<details class="entity-attributes" ${attributesOpen?'open':''}><summary><span>状态属性</span><ha-icon icon="mdi:chevron-down" aria-hidden="true"></ha-icon></summary><dl>${attributes.map(([name,value])=>`<dt>${E(attrName(name))}</dt><dd>${E(attrValue(name,value))}</dd>`).join('')}</dl></details>`:''}
       ${this._busy.size?'<p class="busy" role="status">正在发送操作…</p>':''}${this._error?`<p class="error" role="alert">${E(this._error)}</p>`:''}</ha-card>`;
-    if(focus)this.shadowRoot.querySelector(`[data-control="${focus}"]`)?.focus({preventScroll:true});
+    const focus=active?.matches('summary')?this.shadowRoot.querySelector('summary'):
+      [...this.shadowRoot.querySelectorAll('[data-control],[data-command]')].find(el=>el.dataset.control&&el.dataset.control===active?.dataset.control||el.dataset.command&&el.dataset.command===active?.dataset.command);
+    focus?.focus({preventScroll:true});
   }
 }
 if(!customElements.get('soft-home-entity-panel'))customElements.define('soft-home-entity-panel',SoftHomeEntityPanel);
@@ -1380,12 +2082,12 @@ if(!customElements.get('soft-home-entity-panel'))customElements.define('soft-hom
 class SoftHomeMoreInfoDialog extends HTMLElement {
   constructor(){
     super();this.attachShadow({mode:'open'});this._pending=new Set();
-    this.shadowRoot.innerHTML=`<style>${MORE_INFO_CSS}</style><dialog aria-labelledby="soft-detail-title"><header class="dialog-header"><div class="heading"><p class="eyebrow"></p><h2 id="soft-detail-title"></h2></div><button class="icon-button power" aria-label="电源" hidden><ha-icon icon="mdi:power" aria-hidden="true"></ha-icon></button>
+    this.shadowRoot.innerHTML=`<style>${MORE_INFO_CSS}</style><dialog aria-labelledby="soft-detail-title"><header class="dialog-header"><div class="heading"><div class="heading-meta" hidden><p class="eyebrow"></p><span class="dialog-battery" hidden><ha-icon icon="mdi:battery-outline" aria-hidden="true"></ha-icon>电池电量 <strong></strong></span></div><div class="title-row"><h2 id="soft-detail-title" tabindex="-1" autofocus></h2><span class="status-pill" hidden></span></div></div><button class="icon-button power" aria-label="电源" hidden><ha-icon icon="mdi:power" aria-hidden="true"></ha-icon></button>
       <button type="button" class="icon-button native-details" aria-label="原生详情" title="原生详情"><ha-icon icon="mdi:cog-outline" aria-hidden="true"></ha-icon></button>
-      <button class="icon-button close" aria-label="关闭设备详情">×</button></header><div class="status-row"><span class="status-pill"></span><span class="status-note"></span></div><div class="content"><div class="panel-host"></div><div class="extras"></div><p class="detail-error" role="alert" hidden></p></div></dialog>`;
+      <button class="icon-button close" aria-label="关闭设备详情">×</button></header><div class="content"><div class="panel-host"></div><p class="detail-error" role="alert" hidden></p></div></dialog>`;
     this._dialog=this.shadowRoot.querySelector('dialog');
     this._historyHost=document.createElement('section');this._historyHost.className='native-history';this._historyHost.hidden=true;this._historyHost.setAttribute('aria-label','历史与活动');
-    this.shadowRoot.querySelector('.panel-host').after(this._historyHost);
+    this._extras=document.createElement('div');this._extras.className='extras';
     this._historyHost.addEventListener('click',event=>{if(event.target.closest('[data-native-history]')&&this._params)this._native(this._params.entityId,'history');});
     this.shadowRoot.querySelector('.close').onclick=()=>this.closeDialog();
     this.shadowRoot.querySelector('.native-details').onclick=()=>this._native(this._params.entityId);
@@ -1417,28 +2119,45 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     if(!params?.entityId||!params.config)return;
     this._cancelHistoryWait?.();this._historyComponents=[];
     this._params=params;this._active=true;this._extraKey='';this._error='';this._pending=new Set();this._showError();
+    this._dialog.classList.toggle('door-lock-dialog',params.config.device==='door_lock'&&params.rich);
     this._panel=document.createElement('soft-home-entity-panel');this._panel.rich=params.rich;
     this._panel.setConfig(params.config);this._panel.hass=this._hass;
-    this.shadowRoot.querySelector('.panel-host').replaceChildren(this._panel);
+    const panelHost=this.shadowRoot.querySelector('.panel-host');
+    panelHost.replaceChildren(this._panel);
+    this._historyHost.slot=params.rich?'':'more-info-history';
+    this._extras.slot=params.rich&&params.config.device==='air_conditioner'?'more-info-extras':'';
+    (this._historyHost.slot?this._panel:panelHost).append(this._historyHost);
+    (this._extras.slot?this._panel:panelHost).append(this._extras);
     this._refresh();this._openWhenReady();this._startHistory(params);
   }
   _openWhenReady(){
     if(!this.isConnected||!this._active||this._dialog.open)return;
     this._dialog.showModal();
-    this.shadowRoot.querySelector('.close').focus({preventScroll:true});
   }
   _refresh(){
     const params=this._params,hass=this._hass;if(!params||!hass)return;
-    const state=hass.states?.[params.entityId],v=buildView(hass,params.config),dark=!!hass.themes?.darkMode;
+    const {config,entityId,rich}=params,state=hass.states?.[entityId],v=buildView(hass,config),dark=!!hass.themes?.darkMode;
     this.toggleAttribute('dark',dark);this._dialog.classList.toggle('dark',dark);
-    this.shadowRoot.querySelector('.eyebrow').textContent=params.config.room||'SOFT HOME · 设备详情';
-    this.shadowRoot.querySelector('h2').textContent=params.config.name||state?.attributes?.friendly_name||params.entityId;
-    const statusRow=this.shadowRoot.querySelector('.status-row');
-    statusRow.hidden=params.config.device==='camera';
-    const pill=statusRow.querySelector('.status-pill'),status=moreInfoStateLabel(hass,params.entityId,params.config);pill.textContent=status;pill.classList.toggle('neutral',!v.online||v.off||moreInfoHasHistory(params.entityId)||params.config.lock_kind==='child'&&status!=='童锁已开启');
-    const temperature=state?.attributes?.current_temperature,humidity=state?.attributes?.current_humidity;
-    this.shadowRoot.querySelector('.status-note').textContent=[temperature!=null?`当前 ${temperature} ${hass.config?.unit_system?.temperature||'°C'}`:'',humidity!=null?`湿度 ${humidity}%`:''].filter(Boolean).join(' · ');
-    const power=this.shadowRoot.querySelector('.power');power.hidden=!v.caps.power||params.config.lock_kind==='child';power.classList.toggle('active',!v.off);power.setAttribute('aria-label',v.off?'开启设备':'关闭设备');
+    const room=this.shadowRoot.querySelector('.eyebrow');
+    room.textContent=config.room||'';
+    room.hidden=!config.room;
+    this.shadowRoot.querySelector('h2').textContent=config.name||state?.attributes?.friendly_name||entityId;
+    const batteryBadge=this.shadowRoot.querySelector('.dialog-battery');
+    const battery=config.device==='door_lock'&&rich?doorLockBattery(hass,config,v.online):null;
+    batteryBadge.hidden=!battery;
+    batteryBadge.querySelector('strong').textContent=battery?battery.text+battery.unit:'';
+    this.shadowRoot.querySelector('.heading-meta').hidden=room.hidden&&batteryBadge.hidden;
+    const mode=v.caps.controls.find(control=>control.id==='mode');
+    const showStatus=rich&&(LIGHT_DEVICES.includes(config.device)||COVER_DEVICES.includes(config.device)||
+      config.device==='air_conditioner'&&v.online&&!mode?.options.includes(mode.value));
+    const pill=this.shadowRoot.querySelector('.status-pill');
+    pill.hidden=!showStatus;
+    pill.textContent=showStatus?v.status:'';
+    pill.classList.toggle('neutral',!v.online||v.off||state?.state==='closed');
+    const power=this.shadowRoot.querySelector('.power');
+    power.hidden=!v.caps.power||config.lock_kind==='child'||!rich&&['switch','input_boolean'].includes(v.caps.domain);
+    power.classList.toggle('active',!v.off);power.setAttribute('aria-label',v.off?'开启设备':'关闭设备');
+    power.title=power.getAttribute('aria-label');
     power.disabled=this._panel?._busy.has('power')||false;
     if(this._panel)this._panel.hass=hass;
     for(const component of this._historyComponents||[])component.hass=hass;
@@ -1472,7 +2191,7 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
   }
   _refreshExtras(){
     if(!this._params||!this._hass)return;
-    const extras=this.shadowRoot.querySelector('.extras');
+    const extras=this._extras;
     if(extras.contains(this.shadowRoot.activeElement))return;
     const controls=moreInfoExtraControls(this._hass,this._params.config),key=JSON.stringify([controls,[...this._pending]]);
     if(key===this._extraKey)return;this._extraKey=key;
@@ -1506,7 +2225,7 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     this._active=false;this._params=null;this._panel=null;this._extraKey='';this._error='';
     this._cancelHistoryWait?.();this._cancelHistoryWait=null;this._historyComponents=[];this._historyHost.replaceChildren();this._historyHost.hidden=true;
     this.shadowRoot.querySelector('.panel-host').replaceChildren();
-    this.shadowRoot.querySelector('.extras').replaceChildren();
+    this._extras.replaceChildren();
     this._showError();
     this.dispatchEvent(new CustomEvent('dialog-closed',{detail:{dialog:this.localName},bubbles:true,composed:true}));
   }

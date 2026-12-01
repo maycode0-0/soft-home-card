@@ -52,7 +52,7 @@
 
 1. 从 [Releases](https://github.com/maycode0-0/soft-home-card/releases/latest) 下载 `soft-home-card.js`，或使用仓库的 `dist/soft-home-card.js`。
 2. 将文件放到 HA 配置目录的 `www/soft-home-card/soft-home-card.js`（常见完整路径为 `/config/www/soft-home-card/soft-home-card.js`）。
-3. 在仪表盘资源中添加 `/local/soft-home-card/soft-home-card.js?v=1.2.4`，类型选择 **JavaScript 模块**。
+3. 在仪表盘资源中添加 `/local/soft-home-card/soft-home-card.js?v=1.3.0`，类型选择 **JavaScript 模块**。
 4. 刷新后添加 Soft Home 卡片，在可视化编辑器里选择实体。
 
 若“资源”入口不可见，先在个人资料中开启高级模式。首次创建 `www` 目录后如出现 404，重启 HA 再访问。手动升级时替换 JS 并更新 URL 的版本参数。
@@ -121,7 +121,7 @@ washer:
 | 灯具与浴室镜 | 亮度与色温滑条、快捷亮度、暖光 / 自然光 / 冷光；支持彩色的灯具显示颜色选择器 |
 | 窗帘、幕布、投影支架 | 打开 / 停止 / 关闭、真实行程、快捷位置；无位置反馈时保留可用方向按钮 |
 | 温湿度计 | 温度与湿度双读数、电量、历史详情 |
-| 门锁 | 锁状态、门磁、防撬、电池、最近开门、按需加载近 7 天最多 20 条记录、猫眼抓拍；临时密码与授权实体入口 |
+| 门锁 | 锁状态、门磁、防撬、电池、最近开门、近 7 天最多 20 条记录、猫眼抓拍；临时密码与授权实体入口 |
 | 扫地机器人 | 清洁状态、进度、时间 / 面积 / 房间、启停回充；基站、回洗、烘干、地图及分房间参数展开显示 |
 | 摄像头 | HA 代理预览图、实时画面入口、ONVIF 云台与可绑定的云台按钮；录像日期 / 时间与查询 / 播放 / 停止回放实体 |
 
@@ -141,9 +141,13 @@ features:
   self_clean: switch.ac_self_clean
 ```
 
-开关、按钮、脚本直接操作所绑定实体，数值和选项参数打开 HA 原生详情调整。门锁仅在主实体为 `lock` 且服务可用时提供上锁 / 解锁；解锁需在卡片中确认，要求 PIN 的门锁使用 HA 原生详情。门锁历史依赖 HA Recorder 的历史 API 和当前用户权限；查询失败时显示详情入口。抓拍使用绑定的 `camera` / `image` 实体图片。
+开关、按钮、脚本直接操作所绑定实体，数值和选项参数打开 HA 原生详情调整。门锁支持主 `lock` 实体、同一设备中唯一的门锁或明确命名的远程解锁按钮，也可通过 `features.unlock` 绑定解锁实体。解锁需在卡片中确认，要求 PIN 的门锁使用 HA 原生详情。开门事件清空时，最近开门会自动从 HA Recorder 读取，查询失败时可展开记录进入原生详情。抓拍使用绑定的 `camera` / `image` 实体图片。
 
 摄像头可在预览画面中央播放或暂停实时视频，优先使用 HA 的 `ha-camera-stream`。该组件未加载时，播放按钮会打开实体详情。录像查询、播放、临时密码和授权由具体集成提供，需绑定该设备已有的实体。回放日期与时间通过绑定实体的原生详情设置。卡片不包含厂商私有录像检索或独立授权管理功能。
+
+欧瑞博门锁的「高级功能」可使用集成提供的临时密码和授权面板。面板仅在展开时加载，并限定到当前门锁。若已绑定临时密码或授权实体，卡片直接使用这些绑定。
+
+欧瑞博门锁已保存到本地的抓拍以横向缩略图展示，点按查看原图。默认最多展示 30 条，可在门锁编辑器中调整「本地抓拍展示上限」，或在 YAML 中设置 `snapshot_limit`（1–500）。此设置只影响展示数量。
 
 通过 Home Assistant 的 ONVIF 集成接入 TP-IPC 等摄像头后，选中 ONVIF 摄像头主实体并开始实时预览，即可使用上、下、左、右方向键。默认点按后短时连续移动。若设备只支持相对移动，在「摄像头专属功能与状态」中切换「ONVIF 云台模式」，或在 YAML 中设置 `onvif_ptz: RelativeMove`。固定镜头可以将模式设为「关闭」。手动绑定的云台按钮或脚本优先执行。回到预置位使用单独绑定的按钮或脚本。
 
@@ -274,7 +278,7 @@ npm run demo
 2. 在 `CHANGELOG.md` 添加对应版本说明；更新手动安装示例的版本参数。
 3. 运行 `npm run build && npm run check && npm test && npm run test:browser && npm run test:more-info`。
 4. 将源码、版本信息、锁文件和 `dist/` 下的两个 JS 一起提交并推送。
-5. 创建与版本一致的标签，例如 `git tag -a v1.2.4 -m "Soft Home Card v1.2.4"`，再执行 `git push origin v1.2.4`。
+5. 创建与版本一致的标签，例如 `git tag -a v1.3.0 -m "Soft Home Card v1.3.0"`，再执行 `git push origin v1.3.0`。
 
 GitHub Actions 会重新构建并检查提交的 JS 是否一致，运行逻辑测试与 Chromium 交互测试。全部通过后才创建 GitHub Release，附上 `soft-home-card.js`、`soft-home-more-info.js` 和 `SHA256SUMS`。HACS 根据 Release 显示卡片更新。工作流使用 GitHub 自带的 `GITHUB_TOKEN`。
 

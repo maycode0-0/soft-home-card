@@ -1,4 +1,4 @@
-import { DEVICES, ONVIF_PTZ_MODES, escapeHTML } from './model.js';
+import { DEVICES, ONVIF_PTZ_MODES, DEFAULT_SNAPSHOT_LIMIT, MAX_SNAPSHOT_LIMIT, escapeHTML } from './model.js';
 import { EDITOR_CSS } from './styles.js';
 import { deviceGroups, entityScope, entityOptions, selectDeviceScope, clearEntityBindings, fieldLabels } from './editor-model.js';
 import { SoftHomePicker } from './picker.js';
@@ -65,6 +65,7 @@ export class SoftHomeCardEditor extends HTMLElement {
       <label>主题<select data-field="theme">${[['light','浅蓝白'],['dark','深色'],['auto','跟随 HA']].map(([key,label])=>`<option value="${key}" ${(c.theme||'light')===key?'selected':''}>${label}</option>`).join('')}</select></label>
       <label>强调色<select data-field="accent"><option value="">按设备自动</option><option value="blue" ${c.accent==='blue'?'selected':''}>蓝色</option><option value="warm" ${c.accent==='warm'?'selected':''}>暖色</option></select></label>
       ${check('compact','紧凑布局')}${check('read_only','只读展示')}${['screen','projector_lift','curtain'].includes(c.device)?check('invert_position','反转行程读数（100 − HA 位置）'):''}
+      ${c.device==='door_lock'?`<label>本地抓拍展示上限<input data-field="snapshot_limit" type="number" min="1" max="${MAX_SNAPSHOT_LIMIT}" step="1" value="${E(c.snapshot_limit??DEFAULT_SNAPSHOT_LIMIT)}"></label>`:''}
       ${details('readings','读数与参数',`<div class="form">${entity('primary_entity',labels.primary,c.primary_entity)}${field('primary_attribute','属性名（留空读取实体状态）',c.primary_attribute)}${field('primary_label','主读数标题',c.primary_label)}${field('primary_unit','单位（留空自动）',c.primary_unit)}${entity('secondary_entity',labels.secondary,c.secondary_entity)}${entity('power_entity','功率传感器',c.power_entity)}${labels.progress?entity('progress_entity',c.device==='washing_machine'?'洗涤进度传感器（0–100）':'环形进度传感器（0–100）',c.progress_entity):''}</div><p>参数均来自所选设备。未接入的参数不会显示，未配置的读数不会填入示例值。</p>`)}
       ${c.device==='washing_machine'?details('washer','洗衣机专属参数与操作',`<p>选择设备时会匹配名称明确的实体；可在这里修正或清除。参数点按后打开 HA 原生详情，启停与电源直接操作所绑定的开关。</p>${[['cycle','程序与进程'],['quick','常用参数'],['control','启停与电源'],['safety','安全状态'],['settings','更多设置'],['usage','本次用量']].map(([group,title])=>`<h4>${title}</h4><div class="form">${Object.entries(WASHER_FIELDS).filter(([,f])=>f.group===group).map(([key,f])=>entity(`washer.${key}`,f.name,c.washer?.[key])).join('')}</div>`).join('')}`):''}
       ${Object.keys(DEVICE_FIELDS[c.device]||{}).length?details('features',`${E(DEVICES[c.device][0])}专属功能与状态`,`<p>仅匹配所选设备内名称明确的实体。开关 / 按钮直接操作；其他参数打开 HA 原生详情调整。未绑定的实体功能不显示。</p>${['readings','zones','safety','event','media','actions','ptz','playback','settings','station','timers','rooms'].map(group=>{const fields=Object.entries(DEVICE_FIELDS[c.device]).filter(([,f])=>f.group===group);return fields.length?`<h4>${({readings:'实时读数',zones:'各温区实测温度',safety:'安全状态',event:'最近事件',media:'图像',actions:'快捷操作',ptz:'云台按钮 / 脚本',playback:'录像回放实体',settings:'设备设置',station:'基站与任务状态',timers:'定时',rooms:'分房间清洁参数'})[group]}</h4><div class="form">${fields.map(([key,f])=>entity('features.'+key,f.name,c.features?.[key])).join('')}</div>`:'';}).join('')}${cameraOptions}`):''}
@@ -87,6 +88,11 @@ export class SoftHomeCardEditor extends HTMLElement {
     }else if(key==='_scope'){
       if(value===entityScope(this._data(),next)?.key)return;
       next=selectDeviceScope(this._data(),next,value);rebuild=true;
+    }else if(key==='snapshot_limit'){
+      const limit=Number(value);
+      if(value===''){delete next.snapshot_limit;input.value=String(DEFAULT_SNAPSHOT_LIMIT);}
+      else if(!Number.isInteger(limit)||limit<1||limit>MAX_SNAPSHOT_LIMIT){input.reportValidity();return;}
+      else next.snapshot_limit=limit;
     }else if(key.startsWith('washer.')||key.startsWith('features.')){
       const [object,field]=key.split('.');next[object]={...next[object]};
       if(value)next[object][field]=value;else delete next[object][field];

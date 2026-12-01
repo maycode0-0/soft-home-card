@@ -24,11 +24,37 @@ try{
   const wait=()=>page.waitForTimeout(100);
   const evaluate=async fn=>{const value=await page.evaluate(fn);await wait();return value;};
   const check=async (name,fn)=>{await fn();results.push(name);console.log('PASS '+name);};
+  await check('door history count appears on first render with a current opening and a collapsed list',async()=>{
+    const lock=page.locator('soft-home-card').nth(20);
+    const heading=lock.locator('[data-history]');
+    const badge=heading.locator('.history-count');
+    await badge.waitFor({timeout:2500});
+    assert.equal(await badge.innerText(),'4');
+    assert.equal(await heading.getAttribute('aria-expanded'),'false');
+    assert.equal(await lock.locator('.history-list').count(),0);
+    await heading.click();
+    await lock.locator('.history-item').first().waitFor();
+    assert.equal(await lock.locator('.history-item').count(),4);
+    await heading.click();
+    await lock.locator('.history-list').waitFor({state:'detached'});
+    assert.equal(await badge.innerText(),'4');
+  });
   await check('all 23 devices render using bundled illustrations and local preview images',async()=>{
     assert.equal(await page.locator('soft-home-card ha-card').count(),23);
     assert.equal(await page.locator('soft-home-card .hero svg').count(),22);
     assert.equal(await page.locator('soft-home-card img').count(),2);
     assert.equal(await page.locator('soft-home-card .header > [data-device-info] ha-icon[icon="mdi:cog-outline"]').count(),23);
+    assert.equal(await page.locator('soft-home-card [data-readout]').count(),0);
+    for(const [device,selector] of [
+      ['air_conditioner','.climate-target output'],['floor_heating','.card-main-control output'],
+      ['projector','.card-main-control input[data-control=volume]'],['wall_light','.light-level input'],
+      ['curtain','.cover-overview input[data-control=position]'],
+      ['door_lock','.lock-overview .lock-controls'],['camera','.camera-controls .feature-grid'],
+    ]){
+      const card=page.locator('soft-home-card').filter({has:page.locator(`.${device}-card`)});
+      assert.equal(await card.locator(selector).count(),1,device);
+    }
+    assert.equal(await page.locator('soft-home-card').nth(1).getByText('烘干中',{exact:true}).count(),1);
   });
   await check('running motion advances smoothly, stops on pause and respects reduced motion and viewport visibility',async()=>{
     const washer=page.locator('soft-home-card').first();
@@ -286,7 +312,7 @@ try{
   });
   await check('compact door lock aligns unlock with doorbell and folds access actions',async()=>{
     const lock=page.locator('soft-home-card').nth(20);
-    await evaluate(()=>{window.lockConfig=cards[20]._config;cards[20].setConfig({...lockConfig,compact:true});});
+    await evaluate(()=>{window.lockConfig=cards[20]._config;cards[20].setConfig({...lockConfig,compact:true,features:{...lockConfig.features,snapshot:'camera.balcony'}});});
     const advanced=lock.locator('[data-device-section=access]');
     const temporaryCode=advanced.locator('[data-feature=temporary_code]');
     const authorizations=advanced.locator('[data-info="sensor.door_lock_authorizations"]');
@@ -299,6 +325,14 @@ try{
     assert.equal(await authorizations.isVisible(),false);
     assert.equal(await lock.locator('.lock-art').count(),0);
     assert.equal(await lock.locator('.snapshot-button').isVisible(),true);
+    const previousMoreInfo=await page.evaluate(()=>window.lastMoreInfo);
+    await lock.locator('.snapshot-button').click();
+    const imageDialog=lock.getByRole('dialog',{name:'猫眼抓拍'});
+    await imageDialog.getByRole('img',{name:'猫眼最新抓拍'}).waitFor({state:'visible'});
+    assert.equal(await imageDialog.locator('video,ha-camera-stream').count(),0);
+    assert.equal(await page.evaluate(()=>window.lastMoreInfo),previousMoreInfo);
+    await imageDialog.getByRole('button',{name:'关闭抓拍'}).press('Escape');
+    await imageDialog.waitFor({state:'detached'});
     const left=await unlock.boundingBox(),right=await doorbell.boundingBox();
     assert.ok(left&&right&&left.x+left.width<=right.x&&Math.abs(left.y-right.y)<1);
     assert.ok(Math.abs(left.width-right.width)<1&&Math.abs(left.height-right.height)<1);
@@ -313,7 +347,100 @@ try{
     await advanced.locator('summary').click();
     await evaluate(()=>cards[20].setConfig(lockConfig));
   });
-  await check('door history loads on demand and excludes reset states from opening records',async()=>{
+  await check('a sensor-only ORVIBO lock keeps advanced access and scopes the vendor panel',async()=>{
+    await evaluate(()=>{
+      const entity='sensor.orvibo_lock_status',device_id='orvibo_dashboard_device';
+      customElements.define('orvibo-smart-control-temp-password-card',class extends HTMLElement{
+        setConfig(config){this.config=config;}
+        connectedCallback(){this.attachShadow({mode:'open'}).innerHTML='<div>生成临时密码</div><div>授权列表</div>';}
+      });
+      const h={...mock,
+        states:{...mock.states,[entity]:{entity_id:entity,state:'已上锁',attributes:{}}},
+        entities:{...mock.entities,[entity]:{entity_id:entity,device_id,platform:'orvibo_smart_control'}},
+        services:{...mock.services,orvibo_smart_control:{list_temp_passwords:{}}},
+        callWS:async message=>{
+          window.orviboCalls.push(message);
+          if(message.type==='config/entity_registry/list')return Object.values(h.entities);
+          if(message.type==='config/device_registry/list')return [
+            {id:device_id,identifiers:[['orvibo_smart_control','vendor_lock_id']]},
+            {id:'other_lock',identifiers:[['orvibo_smart_control','other_vendor_id']]},
+          ];
+        },
+      };
+      window.orviboCalls=[];
+      const c=document.createElement('soft-home-card');c.id='orvibo-regression';
+      c.setConfig({device:'door_lock',entity,device_id});c.hass=h;document.body.append(c);
+    });
+    const card=page.locator('#orvibo-regression'),advanced=card.locator('details[data-device-section=access]');
+    assert.equal(await card.getByRole('button',{name:'解锁',exact:true}).isDisabled(),true);
+    assert.equal(await advanced.getAttribute('open'),null);
+    assert.equal(await page.evaluate(()=>orviboCalls.length),0);
+    await advanced.locator('summary').click();
+    await card.getByText('生成临时密码',{exact:true}).waitFor();
+    assert.equal(await card.getByText('授权列表',{exact:true}).isVisible(),true);
+    const scope=await card.locator('orvibo-smart-control-temp-password-card').evaluate(async el=>{
+      const entities=await el.hass.callWS({type:'config/entity_registry/list'});
+      const devices=await el.hass.callWS({type:'config/device_registry/list'});
+      const wrongTarget={type:'call_service',domain:'orvibo_smart_control',service:'list_temp_passwords',service_data:{device_id:'other_vendor_id'}};
+      const blocked=await el.hass.callWS(wrongTarget).then(()=>false,()=>true);
+      await el.hass.callWS({...wrongTarget,service_data:el.config});
+      return {target:el.config.device_id,entities:entities.length,devices:devices.length,blocked};
+    });
+    assert.deepEqual(scope,{target:'vendor_lock_id',entities:1,devices:1,blocked:true});
+    assert.equal(await page.evaluate(()=>orviboCalls.filter(message=>message.type==='call_service').length),1);
+    await card.evaluate(el=>el.remove());
+  });
+  await check('ORVIBO archives show thirty local photos by default and obey the configured cap',async()=>{
+    await page.route('**/api/orvibo_smart_control/media/**',route=>route.fulfill({path:path.join(root,'demo','camera-preview.svg')}));
+    await evaluate(()=>{
+      const entity='sensor.archive_lock_status',device_id='archive_device',vendor='archive_vendor';
+      const h={...mock,
+        states:{...mock.states,[entity]:{entity_id:entity,state:'已上锁',attributes:{}}},
+        entities:{[entity]:{entity_id:entity,device_id,platform:'orvibo_smart_control',config_entry_id:'archive_entry'}},
+        services:{...mock.services,orvibo_smart_control:{list_events:{}}},
+        callWS:async message=>{
+          if(message.type==='config/entity_registry/list')return Object.values(h.entities);
+          if(message.type==='config/device_registry/list')return [{id:device_id,identifiers:[['orvibo_smart_control',vendor]]}];
+          if(message.type==='media_source/resolve_media')return {url:'/api/orvibo_smart_control/media/archive/'+message.media_content_id.split('/').pop()};
+          window.archiveRequest=message.service_data;
+          const event={device_id:vendor,type:'image',time:Math.trunc(Date.now()/1000)};
+          const items=Array.from({length:40},(_,i)=>({...event,time:String(event.time-i*60),media_id:`media-source://orvibo_smart_control/archive/${i}.jpg`}));
+          return {response:{events:[{...items[0],type:'video'},{...items[0],device_id:'other_lock'},...items]}};
+        },
+      };
+      const c=document.createElement('soft-home-card');c.id='archive-regression';
+      c.setConfig({device:'door_lock',entity,device_id,features:{snapshot:'image.door_lock_snapshot'}});c.hass=h;document.body.append(c);
+    });
+    const card=page.locator('#archive-regression'),thumbnails=card.locator('[data-archive-snapshot]');
+    await thumbnails.first().scrollIntoViewIfNeeded();
+    await thumbnails.first().locator('img[src]').waitFor();
+    assert.equal(await thumbnails.count(),30);
+    assert.match(await thumbnails.first().locator('time').innerText(),/\d{2}:\d{2}$/);
+    assert.equal(await card.locator('.lock-snapshot').evaluate(el=>el.nextElementSibling.getBoundingClientRect().top-el.getBoundingClientRect().bottom),20);
+    assert.deepEqual(await page.evaluate(()=>archiveRequest),{device_id:'archive_vendor',media_type:'image',limit:30,entry_id:'archive_entry'});
+    await card.getByRole('button',{name:'猫眼最新抓拍',exact:true}).click();
+    const original=card.getByRole('dialog',{name:'猫眼抓拍'});
+    await original.locator('img[src$="/0.jpg"]').waitFor();
+    assert.equal(await original.locator('video,ha-camera-stream').count(),0);
+    const previous=original.getByRole('button',{name:'上一张'}),next=original.getByRole('button',{name:'下一张'});
+    assert.equal(await previous.isDisabled(),true);
+    await next.click();
+    await original.locator('img[src$="/1.jpg"]').waitFor();
+    assert.equal(await original.locator('.snapshot-navigation span').innerText(),'2 / 30');
+    await next.press('ArrowLeft');
+    await original.locator('img[src$="/0.jpg"]').waitFor();
+    await original.getByRole('button',{name:'关闭抓拍'}).click();
+    await evaluate(()=>{const c=document.querySelector('#archive-regression');c.setConfig({...c._config,snapshot_limit:5});});
+    assert.equal(await thumbnails.count(),5);
+    assert.equal(await page.evaluate(()=>archiveRequest.limit),5);
+    await thumbnails.last().click();
+    await original.locator('img[src$="/4.jpg"]').waitFor();
+    assert.equal(await next.isDisabled(),true);
+    await original.getByRole('button',{name:'关闭抓拍'}).click();
+    await card.evaluate(el=>el.remove());
+    await page.unroute('**/api/orvibo_smart_control/media/**');
+  });
+  await check('door history preloads after a reset and filters empty openings',async()=>{
     const lock=page.locator('soft-home-card').nth(20);
     await evaluate(()=>{
       const entity='sensor.door_lock_unlock_event';
@@ -321,6 +448,11 @@ try{
       window.lockHistoryFixture={entity,original,callApi,requests:0};
       const reset={...original,state:'无',last_changed:new Date().toISOString()};
       mock.states[entity]=reset;
+      const config=cards[20]._config;
+      const features={...config.features};
+      delete features.event;
+      cards[20].setConfig({...config,features});
+      cards[20].setConfig(config);
       mock.callApi=async(...args)=>{
         lockHistoryFixture.requests++;
         const [items]=await callApi(...args);
@@ -329,12 +461,14 @@ try{
       };
       mock.notify();
     });
-    assert.equal(await page.evaluate(()=>lockHistoryFixture.requests),0);
-    assert.equal(await lock.locator('.recent-event strong').innerText(),'—');
-    assert.equal(await lock.locator('.recent-event .event-date').count(),0);
+    await lock.locator('.recent-event').getByText('内开',{exact:true}).waitFor({timeout:2500});
+    assert.equal(await page.evaluate(()=>lockHistoryFixture.requests),1);
+    assert.equal(await lock.locator('[data-history]').getAttribute('aria-expanded'),'false');
+    assert.equal(await lock.locator('.recent-event .event-date').isVisible(),true);
     assert.equal(await lock.locator('.recent-event').evaluate(el=>getComputedStyle(el).paddingInlineStart),'12px');
     await lock.locator('[data-history]').click();
-    await lock.locator('.history-count').waitFor();
+    await lock.locator('.history-item').first().waitFor();
+    assert.equal(await page.evaluate(()=>lockHistoryFixture.requests),1);
     assert.equal(await lock.locator('.history-item').count(),10);
     assert.equal(await lock.locator('.history-count').innerText(),'10');
     assert.equal(await lock.locator('.recent-event strong').innerText(),'内开');
@@ -407,7 +541,7 @@ try{
     assert.equal(await preview.locator('.status').innerText(),'待机');
     assert.equal(await page.evaluate(()=>originalCameraPlayer.disconnections),1);
   });
-  await check('ONVIF controls appear during preview and serialize movement without reconnecting the player',async()=>{
+  await check('ONVIF movement keeps the card size and player stable and suppresses rapid commands',async()=>{
     const camera=page.locator('soft-home-card').nth(22);
     const stream=camera.locator('ha-camera-stream');
     await evaluate(()=>{
@@ -426,6 +560,10 @@ try{
     await camera.locator('.ptz-pad').waitFor();
     assert.equal(await camera.locator('.ptz-pad button').count(),4);
     await stream.evaluate(el=>{window.onvifCameraPlayer=el;});
+    const cardSize=()=>camera.locator('ha-card').evaluate(el=>{
+      const {width,height}=el.getBoundingClientRect();return {width,height};
+    });
+    const idleSize=await cardSize(),sending=camera.getByRole('status').filter({hasText:'正在发送操作…'});
     await page.evaluate(()=>{
       mock.callService=async function(...args){
         this.calls.push({domain:args[0],service:args[1],data:args[2],target:args[3]});
@@ -437,13 +575,28 @@ try{
       root.querySelector('[data-feature=ptz_up]').click();
     });
     await camera.locator('[data-feature=ptz_up]:disabled').waitFor();
+    await sending.waitFor();
+    assert.deepEqual(await cardSize(),idleSize);
     assert.equal(await stream.evaluate(el=>el===onvifCameraPlayer&&el.connections===1&&!el.disconnections),true);
     assert.deepEqual(await page.evaluate(()=>mock.calls.filter(call=>call.domain==='onvif')),[
       {domain:'onvif',service:'ptz',data:{pan:'LEFT',move_mode:'ContinuousMove',distance:0.5,continuous_duration:0.4},target:{entity_id:'camera.tp_ipc_mainstream'}},
     ]);
-    await evaluate(()=>{ptzTest.finish();mock.callService=ptzTest.callService;});
-    assert.equal(await camera.locator('[data-feature=ptz_up]').isEnabled(),true);
+    await evaluate(()=>{ptzTest.finish();mock.callService=ptzTest.callService;mock.notify();});
+    await sending.waitFor({state:'hidden'});
+    assert.deepEqual(await cardSize(),idleSize);
+    await camera.locator('[data-feature=ptz_up]:enabled').waitFor();
     assert.equal(await stream.evaluate(el=>el===onvifCameraPlayer&&el.connections===1&&!el.disconnections),true);
+    await page.evaluate(async()=>{
+      const root=cards[22].shadowRoot;
+      root.querySelector('[data-feature=ptz_up]').click();
+      await Promise.resolve();
+      root.querySelector('[data-feature=ptz_right]').click();
+    });
+    const movements=()=>page.evaluate(()=>mock.calls.filter(call=>call.domain==='onvif').map(call=>call.data.pan||call.data.tilt));
+    assert.deepEqual(await movements(),['LEFT','UP']);
+    await camera.locator('[data-feature=ptz_right]:enabled').waitFor();
+    await camera.locator('[data-feature=ptz_right]').click();
+    assert.deepEqual(await movements(),['LEFT','UP','RIGHT']);
     await evaluate(()=>{
       delete mock.states['camera.tp_ipc_mainstream'];delete mock.entities['camera.tp_ipc_mainstream'];delete mock.services.onvif;
       cards[22].setConfig(ptzTest.config);mock.notify();

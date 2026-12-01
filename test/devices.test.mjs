@@ -11,6 +11,10 @@ test('typed feature bindings reject wrong devices, malformed IDs and wrong domai
   assert.throws(()=>validateConfig({device:'curtain',features:{battery:'sensor.test'}}));
   for(const c of DEMO_CONFIGS)assert.doesNotThrow(()=>validateConfig(c));
 });
+test('door snapshot limit accepts integers within the archive service bounds',()=>{
+  for(const snapshot_limit of [0,501,3.5,'30'])assert.throws(()=>validateConfig({device:'door_lock',snapshot_limit}),/snapshot_limit/);
+  for(const snapshot_limit of [1,30,500])assert.equal(validateConfig({device:'door_lock',snapshot_limit}).snapshot_limit,snapshot_limit);
+});
 test('feature commands recheck read-only, service and availability and preserve parameter dialogs',()=>{
   const h=createMock(),c=DEMO_CONFIGS.find(x=>x.device==='air_conditioner');
   assert.equal(deviceCommand(h,c,'drying').target.entity_id,'switch.ac_drying');
@@ -37,6 +41,30 @@ test('vacuum native controls check feature flags and service data; PIN locks use
   h.states[l.entity].attributes.code_format='^\\d{6}$';
   assert.equal(capabilities(h,l,h.states[l.entity]).controls.length,0);
   assert.throws(()=>commandFor(h,l,'unlock'));
+});
+test('door lock status sensors can operate an unambiguous same-device lock or a bound unlock button',()=>{
+  const h=createMock(),entity='sensor.front_door_status',lock='lock.front_door',button='button.front_door_remote_unlock';
+  const c=validateConfig({device:'door_lock',entity});
+  h.states[entity]=state(entity,'已上锁',{friendly_name:'门锁 锁状态'});
+  h.entities[entity]={entity_id:entity,device_id:h.entities[lock].device_id};
+  assert.deepEqual(commandFor(h,c,'unlock'),{domain:'lock',service:'unlock',data:{},target:{entity_id:lock},confirmation:'确认解锁门锁？'});
+  h.states[lock].attributes.code_format='number';
+  assert.equal(buildView(h,c).caps.lockInfo,lock);
+  assert.throws(()=>commandFor(h,c,'unlock'));
+  h.entities['lock.another_front_door']={entity_id:'lock.another_front_door',device_id:h.entities[entity].device_id};
+  assert.throws(()=>commandFor(h,c,'unlock'));
+  h.states[button]=state(button,'unknown',{friendly_name:'远程解锁'});
+  const bound=validateConfig({...c,features:{unlock:button}});
+  const press={domain:'button',service:'press',data:{},target:{entity_id:button},confirmation:'确认解锁门锁？'};
+  assert.deepEqual(commandFor(h,bound,'unlock'),press);
+  assert.throws(()=>commandFor(h,{...bound,read_only:true},'unlock'));
+  delete h.entities['lock.another_front_door'];
+  h.entities[lock]={...h.entities[lock],device_id:'other_device'};
+  assert.throws(()=>commandFor(h,c,'unlock'));
+  h.entities[button]={entity_id:button,device_id:h.entities[entity].device_id};
+  assert.deepEqual(commandFor(h,c,'unlock'),press);
+  h.states[button].state='unavailable';
+  assert.throws(()=>commandFor(h,c,'unlock'));
 });
 test('RGB colors are validated and translated, climate fans respect actual options',()=>{
   const h=createMock(),c=DEMO_CONFIGS[10];h.states[c.entity].attributes.supported_color_modes=['rgb'];

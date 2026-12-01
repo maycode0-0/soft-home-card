@@ -14,9 +14,9 @@ export const COMPACT_CSS = `
 :host([compact]) .device-kicker,:host([compact]) .generic-kicker{font-size:10px}
 :host([compact]) .device-note,:host([compact]) .generic-state{font-size:10px;margin-top:3px}
 :host([compact]) .device-state{font-size:21px}
-:host([compact]) .control-surface,:host([compact]) .generic-card .panel{padding:10px 12px;gap:8px;border-radius:15px;box-shadow:none}
+:host([compact]) .control-surface{padding:10px 12px;gap:8px;border-radius:15px;box-shadow:none}
 :host([compact]) .control-label{font-size:10px;margin-bottom:2px}
-:host([compact]) .stepper output{font-size:20px}
+:host([compact]) :is(.card-main-control,.climate-target) .stepper output{font-size:clamp(24px,9cqi,36px)}
 :host([compact]) .environment-readings{margin:8px 0;gap:4px;grid-template-columns:repeat(auto-fit,minmax(64px,1fr))}
 :host([compact]) .mini-reading{gap:4px;align-items:center;min-height:44px}
 :host([compact]) .mini-reading>ha-icon{display:none}
@@ -41,29 +41,22 @@ export const COMPACT_CSS = `
 :host([compact]) .temperature-zone>span{font-size:9px;gap:4px}
 :host([compact]) .temperature-zone ha-icon{--mdc-icon-size:13px}
 :host([compact]) .temperature-presets{padding-top:8px}
-:host([compact]) .cover-overview{margin:12px 0;padding:8px;border-radius:16px}
-:host([compact]) .cover-overview .hero{height:112px;padding:0 65px 0 0}
-:host([compact]) .cover-readout{right:12px;bottom:18px;max-width:45%}
-:host([compact]) .cover-readout .device-value{font-size:29px}
-:host([compact]) .cover-readout .device-note{font-size:9px}
+:host([compact]) .cover-overview{margin:12px 0;padding:8px 12px;border-radius:16px}
+:host([compact]) .cover-overview .hero{height:94px;padding:0}
 :host([compact]) .position-control{gap:0}
 :host([compact]) .vacuum-controls .button-row{display:flex;flex-wrap:wrap;gap:6px}
 :host([compact]) .vacuum-controls .button-row button{flex:1 1 64px;font-size:10px;padding:6px 3px}
 :host([compact]) .cleaning-progress{margin-bottom:8px}
-:host([compact]) .sensor-readings{margin-top:16px}
-:host([compact]) .sensor-reading .device-value{font-size:32px;margin-top:3px}
-:host([compact]) .sensor-reading .device-value small{font-size:12px}
-:host([compact]) .sensor-art{height:84px;margin:8px 0}
-:host([compact]) .sensor-footer{padding-top:5px;font-size:10px}
+:host([compact]) .sensor-overview{margin:12px 0 0;padding:6px 8px;border-radius:16px}
+:host([compact]) .sensor-footer{font-size:11px}
 :host([compact]) .washer-overview{margin-top:12px;padding:10px 12px;border-radius:16px}
-:host([compact]) .washer-program{min-height:36px}
+:host([compact]) .washer-program{min-height:44px}
 :host([compact]) .washer-program strong{font-size:14px}
 :host([compact]) .washer-label{font-size:10px}
 :host([compact]) .washer-hero-row{margin:0;gap:6px}
 :host([compact]) .washer-card .hero{height:100px}
 :host([compact]) .washer-time{font-size:36px;letter-spacing:-1px}
 :host([compact]) .washer-time.long{font-size:25px}
-:host([compact]) .washer-time-note{font-size:9px;margin-top:3px}
 :host([compact]) .washer-progress-label{font-size:10px}
 :host([compact]) .washer-actions{margin-top:10px;gap:7px}
 :host([compact]) .washer-actions button{min-height:44px;font-size:11px;gap:5px}
@@ -73,11 +66,11 @@ export const COMPACT_CSS = `
 :host([compact]) .washer-quick .washer-setting{padding:7px 3px}
 :host([compact]) .washer-quick .washer-setting>ha-icon{display:none}
 :host([compact]) .washer-usage{padding-top:8px}
-:host([compact]) .lock-summary{margin-top:12px}
+:host([compact]) .lock-overview{margin-top:12px}
 :host([compact]) .lock-summary .device-state{font-size:clamp(20px,7cqw,26px);line-height:1.25}
 :host([compact]) .camera-preview{margin-top:12px}
 :host([compact]) .ptz-section{margin:12px 0}
-:host([compact]) .generic-card .controls{margin-top:8px;gap:8px}
+:host([compact]) .generic-card .controls{gap:8px}
 :host([compact]) .stats{margin-top:10px;padding-top:8px}
 @container(max-width:280px){
   :host([compact]) ha-card{padding:12px}

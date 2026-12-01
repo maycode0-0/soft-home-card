@@ -39,6 +39,7 @@ export const DEVICE_FIELDS={
     doorbell:role('门铃','safety','bell-outline',/门铃|doorbell/i,['binary_sensor','sensor','event']),
     event:role('最近开门','event','key-outline',/开锁事件|开门事件|unlock.*event|last.*unlock/i,['sensor','event']),
     snapshot:role('猫眼抓拍','media','camera-outline',/截图|抓拍|snapshot|capture|猫眼/i,['camera','image']),
+    unlock:role('解锁实体','actions','lock-open-outline',/(?:^|\s)(?:远程解锁|远程开锁|解锁|开锁|(?:remote[ _-]+)?unlock)$/i,['lock','button','input_button','script'],{manual:true}),
     temporary_code:role('生成临时密码','actions','key-plus',/临时密码|temporary.*(?:code|password)/i,[...triggerDomains,'sensor','text','input_text']),
     authorizations:role('授权列表','actions','account-key-outline',/授权|authori[sz]|access.*list/i,[...triggerDomains,'sensor','select']),
   },
@@ -113,6 +114,7 @@ for(const [room,name] of vacuumRooms){
 export function detectDeviceBindings(hass,kind,ids){
   const features={};
   for(const [key,field] of Object.entries(DEVICE_FIELDS[kind]||{})){
+    if(field.manual)continue;
     const matches=ids.filter(id=>{
       const text=`${id.split('.')[1]} ${hass.states?.[id]?.attributes?.friendly_name||''}`;
       return field.domains.includes(id.split('.')[0])&&field.match.test(text)&&!field.exclude?.test(text)&&!(field.roomExclude&&roomText.test(text));
