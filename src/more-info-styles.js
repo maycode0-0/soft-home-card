@@ -1,3 +1,5 @@
+import {DIALOG_VIEWPORT_CSS} from './styles.js';
+
 export const MORE_INFO_CSS = `
 :host {
   --mi-bg:#f8fbff;--mi-inset:#e9f0f9;--mi-text:#243a55;--mi-muted:#596f8a;
@@ -10,10 +12,11 @@ export const MORE_INFO_CSS = `
 }
 *{box-sizing:border-box}
 dialog {
-  --gutter:24px;
+  --gutter:24px;--dialog-block-gap:24px;--dialog-inline-gap:16px;
+  ${DIALOG_VIEWPORT_CSS}
   color:var(--mi-text);background:var(--mi-bg);border:1px solid var(--mi-edge);border-radius:28px;
-  box-shadow:0 24px 90px #08101e38;padding:0;width:min(600px,calc(100vw - 32px));max-width:none;
-  max-height:calc(100dvh - 48px);overflow:hidden;font:inherit;color-scheme:light;
+  box-shadow:0 24px 90px #08101e38;padding:0;width:600px;
+  overflow:hidden;font:inherit;color-scheme:light;
 }
 dialog[open]{display:flex;flex-direction:column}
 dialog.dark{color-scheme:dark}
@@ -46,7 +49,7 @@ ha-icon{--mdc-icon-size:20px;display:inline-flex}
 .dialog-battery strong{color:var(--mi-text);font-variant-numeric:tabular-nums}
 .content{flex:1;min-height:0;overflow-y:auto;padding:4px var(--gutter) 20px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--mi-line) transparent}
 .panel-host{min-width:0}
-.door-lock-dialog{margin-block:24px auto}
+.door-lock-dialog{margin-top:0}
 .door-lock-dialog .content{overflow-anchor:none;scrollbar-gutter:stable}
 .extras{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}
 .extras[slot]{display:contents}
@@ -71,12 +74,11 @@ ha-icon{--mdc-icon-size:20px;display:inline-flex}
 .component-message{font-size:12px;line-height:1.8;color:var(--mi-muted);margin:8px 0 10px}
 [hidden]{display:none!important}
 @media(max-width:500px){
-  dialog{--gutter:16px;width:calc(100vw - 20px);max-height:calc(100dvh - 24px);border-radius:24px}
+  dialog{--gutter:16px;--dialog-block-gap:12px;--dialog-inline-gap:10px;border-radius:24px}
   .dialog-header{padding-block:14px 12px;gap:0}
   .heading{padding-inline-end:4px}
   h2{font-size:19px}
   .title-row{gap:3px 7px}
-  .door-lock-dialog{margin-block-start:12px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before{transition:none!important}}
 `;

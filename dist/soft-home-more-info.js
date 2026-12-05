@@ -1,4 +1,4 @@
-/* Soft Home More Info v1.4.0 | Optional global entity dialogs | No runtime dependencies */
+/* Soft Home More Info v1.4.1 | Optional global entity dialogs | No runtime dependencies */
 (() => {
 'use strict';
 // Generated from assets/devices. Do not edit by hand.
@@ -912,6 +912,18 @@ const MOTION_CSS=`
 `;
 
 
+const DIALOG_VIEWPORT_CSS = `
+  --dialog-top:calc(var(--dialog-block-gap) + var(--safe-area-inset-top,env(safe-area-inset-top,0px)));
+  --dialog-right:calc(var(--dialog-inline-gap) + var(--safe-area-inset-right,env(safe-area-inset-right,0px)));
+  --dialog-bottom:calc(var(--dialog-block-gap) + var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)));
+  --dialog-left:calc(var(--dialog-inline-gap) + var(--safe-area-inset-left,env(safe-area-inset-left,0px)));
+  position:fixed;inset:var(--dialog-top) var(--dialog-right) var(--dialog-bottom) var(--dialog-left);
+  margin:auto;height:fit-content;
+  max-width:calc(100vw - var(--dialog-left) - var(--dialog-right));
+  max-height:calc(100vh - var(--dialog-top) - var(--dialog-bottom));
+  max-height:calc(100dvh - var(--dialog-top) - var(--dialog-bottom));
+`;
+
 const CARD_CSS = `
 :host{display:block;--soft-bg:#f3f7fc;--soft-panel:#ffffff;--soft-text:#243a55;--soft-muted:#5c7089;--soft-line:#dce6f1;--soft-blue:#286abc;--soft-warm:#ba7a36;--soft-edge:#ffffff;--soft-green:#2c7966;--soft-status:#e8f4ef;--soft-shadow:4px 6px 16px #7892b01a,-3px -3px 9px #ffffffb3;font-family:var(--primary-font-family,"Microsoft YaHei",system-ui,sans-serif);color:var(--soft-text);container-type:inline-size}
 :host([dark]){--soft-bg:#202d40;--soft-panel:#293a50;--soft-text:#ecf3fc;--soft-muted:#b5c5da;--soft-line:#40536c;--soft-edge:#40536c;--soft-status:#25483e;--soft-green:#8cdbbb;--soft-blue:#93c5fd;--soft-warm:#edba7e;--soft-shadow:5px 6px 14px #08101e4d,-3px -3px 8px #53637a24}
@@ -986,6 +998,7 @@ const WASHER_CSS = `
 .washer-progress-label{margin-top:6px}
 `;
 
+
 const DEVICE_CSS=`
 .device-card{padding:22px;--device-inset:inset 2px 2px 6px #8098b61c,inset -2px -2px 6px #ffffff90}
 :host([dark]) .device-card{--soft-muted:#afbed3;--soft-blue:#88baf6;--soft-warm:#edba7e;--device-inset:inset 2px 2px 6px #07112345,inset -2px -2px 6px #51607918}
@@ -1054,13 +1067,19 @@ const DEVICE_CSS=`
 .snapshot-status{font-size:11px;color:var(--soft-muted);margin:8px 0 0}
 .snapshot-button{width:100%;display:block;overflow:hidden;padding:0;border:1px solid var(--soft-line);border-radius:12px}
 .snapshot-button img{display:block;width:100%;aspect-ratio:16/9;max-height:210px;object-fit:cover}
-.snapshot-dialog{width:min(960px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--soft-line);border-radius:18px;background:var(--soft-bg);color:var(--soft-text)}
+.snapshot-dialog{
+  --dialog-block-gap:12px;--dialog-inline-gap:12px;
+  ${DIALOG_VIEWPORT_CSS}
+  width:960px;padding:0;border:1px solid var(--soft-line);border-radius:18px;background:var(--soft-bg);color:var(--soft-text);
+}
+.snapshot-dialog[open]{display:flex;flex-direction:column}
+.snapshot-dialog>header,.snapshot-dialog>footer{flex-shrink:0}
 .snapshot-dialog::backdrop{background:#101a2acc}
 .snapshot-dialog header{display:flex;gap:18px;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--soft-panel)}
 .snapshot-dialog h2{margin:0;font-size:15px}
 .snapshot-dialog header button{width:44px;font-size:22px;padding:0}
 .snapshot-date{display:block;margin-top:4px;color:var(--soft-muted);font-size:11px}
-.snapshot-original{display:grid;place-items:center;height:min(54vw,540px,calc(100dvh - 152px))}
+.snapshot-original{display:grid;place-items:center;height:min(54vw,540px);min-height:0;overflow:hidden}
 .snapshot-original img{display:block;width:100%;height:100%;min-height:0;object-fit:contain}
 .snapshot-navigation{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--soft-line);background:var(--soft-panel)}
 .snapshot-navigation span{color:var(--soft-muted);font-size:12px;font-variant-numeric:tabular-nums}
@@ -1830,6 +1849,7 @@ function moreInfoExtraCommand(hass,config,id,input) {
   return {domain:DOMAIN(config.entity),service:control.service,data,target:{entity_id:config.entity}};
 }
 
+
 const MORE_INFO_CSS = `
 :host {
   --mi-bg:#f8fbff;--mi-inset:#e9f0f9;--mi-text:#243a55;--mi-muted:#596f8a;
@@ -1842,10 +1862,11 @@ const MORE_INFO_CSS = `
 }
 *{box-sizing:border-box}
 dialog {
-  --gutter:24px;
+  --gutter:24px;--dialog-block-gap:24px;--dialog-inline-gap:16px;
+  ${DIALOG_VIEWPORT_CSS}
   color:var(--mi-text);background:var(--mi-bg);border:1px solid var(--mi-edge);border-radius:28px;
-  box-shadow:0 24px 90px #08101e38;padding:0;width:min(600px,calc(100vw - 32px));max-width:none;
-  max-height:calc(100dvh - 48px);overflow:hidden;font:inherit;color-scheme:light;
+  box-shadow:0 24px 90px #08101e38;padding:0;width:600px;
+  overflow:hidden;font:inherit;color-scheme:light;
 }
 dialog[open]{display:flex;flex-direction:column}
 dialog.dark{color-scheme:dark}
@@ -1878,7 +1899,7 @@ ha-icon{--mdc-icon-size:20px;display:inline-flex}
 .dialog-battery strong{color:var(--mi-text);font-variant-numeric:tabular-nums}
 .content{flex:1;min-height:0;overflow-y:auto;padding:4px var(--gutter) 20px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--mi-line) transparent}
 .panel-host{min-width:0}
-.door-lock-dialog{margin-block:24px auto}
+.door-lock-dialog{margin-top:0}
 .door-lock-dialog .content{overflow-anchor:none;scrollbar-gutter:stable}
 .extras{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}
 .extras[slot]{display:contents}
@@ -1903,12 +1924,11 @@ ha-icon{--mdc-icon-size:20px;display:inline-flex}
 .component-message{font-size:12px;line-height:1.8;color:var(--mi-muted);margin:8px 0 10px}
 [hidden]{display:none!important}
 @media(max-width:500px){
-  dialog{--gutter:16px;width:calc(100vw - 20px);max-height:calc(100dvh - 24px);border-radius:24px}
+  dialog{--gutter:16px;--dialog-block-gap:12px;--dialog-inline-gap:10px;border-radius:24px}
   .dialog-header{padding-block:14px 12px;gap:0}
   .heading{padding-inline-end:4px}
   h2{font-size:19px}
   .title-row{gap:3px 7px}
-  .door-lock-dialog{margin-block-start:12px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before{transition:none!important}}
 `;

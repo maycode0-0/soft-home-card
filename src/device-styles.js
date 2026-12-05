@@ -1,3 +1,5 @@
+import {DIALOG_VIEWPORT_CSS} from './styles.js';
+
 export const DEVICE_CSS=`
 .device-card{padding:22px;--device-inset:inset 2px 2px 6px #8098b61c,inset -2px -2px 6px #ffffff90}
 :host([dark]) .device-card{--soft-muted:#afbed3;--soft-blue:#88baf6;--soft-warm:#edba7e;--device-inset:inset 2px 2px 6px #07112345,inset -2px -2px 6px #51607918}
@@ -66,13 +68,19 @@ export const DEVICE_CSS=`
 .snapshot-status{font-size:11px;color:var(--soft-muted);margin:8px 0 0}
 .snapshot-button{width:100%;display:block;overflow:hidden;padding:0;border:1px solid var(--soft-line);border-radius:12px}
 .snapshot-button img{display:block;width:100%;aspect-ratio:16/9;max-height:210px;object-fit:cover}
-.snapshot-dialog{width:min(960px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--soft-line);border-radius:18px;background:var(--soft-bg);color:var(--soft-text)}
+.snapshot-dialog{
+  --dialog-block-gap:12px;--dialog-inline-gap:12px;
+  ${DIALOG_VIEWPORT_CSS}
+  width:960px;padding:0;border:1px solid var(--soft-line);border-radius:18px;background:var(--soft-bg);color:var(--soft-text);
+}
+.snapshot-dialog[open]{display:flex;flex-direction:column}
+.snapshot-dialog>header,.snapshot-dialog>footer{flex-shrink:0}
 .snapshot-dialog::backdrop{background:#101a2acc}
 .snapshot-dialog header{display:flex;gap:18px;align-items:center;justify-content:space-between;padding:8px 12px;background:var(--soft-panel)}
 .snapshot-dialog h2{margin:0;font-size:15px}
 .snapshot-dialog header button{width:44px;font-size:22px;padding:0}
 .snapshot-date{display:block;margin-top:4px;color:var(--soft-muted);font-size:11px}
-.snapshot-original{display:grid;place-items:center;height:min(54vw,540px,calc(100dvh - 152px))}
+.snapshot-original{display:grid;place-items:center;height:min(54vw,540px);min-height:0;overflow:hidden}
 .snapshot-original img{display:block;width:100%;height:100%;min-height:0;object-fit:contain}
 .snapshot-navigation{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--soft-line);background:var(--soft-panel)}
 .snapshot-navigation span{color:var(--soft-muted);font-size:12px;font-variant-numeric:tabular-nums}

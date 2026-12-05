@@ -518,6 +518,48 @@ try{
     assert.equal(await dialog.locator('dialog[open]').count(),0);
     await page.evaluate(()=>softHomeMoreInfo.enable());
   });
+  await check('mobile dialogs respect asymmetric safe areas and keep their controls reachable',async()=>{
+    const edges=['top','right','bottom','left'];
+    const setSafeArea=(insets={})=>page.evaluate(({edges,insets})=>{
+      for(const edge of edges){
+        const style=document.documentElement.style,key=`--safe-area-inset-${edge}`;
+        if(edge in insets)style.setProperty(key,`${insets[edge]}px`);
+        else style.removeProperty(key);
+      }
+    },{edges,insets});
+    const assertSafe=async locator=>{
+      const bounds=await locator.evaluate((el,edges)=>{
+        const {top,right,bottom,left}=el.getBoundingClientRect();
+        const distances={top,right:innerWidth-right,bottom:innerHeight-bottom,left};
+        const style=getComputedStyle(document.documentElement);
+        return edges.map(edge=>({edge,distance:distances[edge],inset:parseFloat(style.getPropertyValue(`--safe-area-inset-${edge}`))||0}));
+      },edges);
+      for(const {edge,distance,inset} of bounds)assert.ok(distance>=inset,`${edge}: ${distance}px overlaps the ${inset}px safe-area inset`);
+    };
+
+    await page.setViewportSize({width:390,height:460});
+    await setSafeArea({top:59,bottom:34});
+    await open('climate.ac');
+    const detail=dialog.locator('dialog').first();
+    await assertSafe(detail);
+    await detail.locator('.content').evaluate(el=>el.scrollTop=el.scrollHeight);
+    assert.ok(await detail.locator('.content').evaluate(el=>el.scrollTop>0),'long details scroll inside the dialog');
+    await assertSafe(detail.locator('.close'));
+    await close();
+
+    await open('lock.front_door');
+    await assertSafe(detail);
+    await page.setViewportSize({width:844,height:390});
+    await setSafeArea({top:28,right:24,bottom:21,left:59});
+    await assertSafe(detail);
+    await dialog.locator('.snapshot-button').click();
+    const snapshot=dialog.getByRole('dialog',{name:'猫眼抓拍'});
+    await assertSafe(snapshot);
+    await assertSafe(snapshot.getByRole('img'));
+    await snapshot.getByRole('button',{name:'关闭抓拍'}).click();
+    await close();
+    await setSafeArea();
+  });
   await check('small screens contain the dialog and reduced motion is respected',async()=>{
     for(const width of [320,390,768]){
       await page.setViewportSize({width,height:844});await open('climate.ac');

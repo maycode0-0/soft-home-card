@@ -1,5 +1,17 @@
 import {MOTION_CSS} from './motion.js';
 
+export const DIALOG_VIEWPORT_CSS = `
+  --dialog-top:calc(var(--dialog-block-gap) + var(--safe-area-inset-top,env(safe-area-inset-top,0px)));
+  --dialog-right:calc(var(--dialog-inline-gap) + var(--safe-area-inset-right,env(safe-area-inset-right,0px)));
+  --dialog-bottom:calc(var(--dialog-block-gap) + var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)));
+  --dialog-left:calc(var(--dialog-inline-gap) + var(--safe-area-inset-left,env(safe-area-inset-left,0px)));
+  position:fixed;inset:var(--dialog-top) var(--dialog-right) var(--dialog-bottom) var(--dialog-left);
+  margin:auto;height:fit-content;
+  max-width:calc(100vw - var(--dialog-left) - var(--dialog-right));
+  max-height:calc(100vh - var(--dialog-top) - var(--dialog-bottom));
+  max-height:calc(100dvh - var(--dialog-top) - var(--dialog-bottom));
+`;
+
 export const CARD_CSS = `
 :host{display:block;--soft-bg:#f3f7fc;--soft-panel:#ffffff;--soft-text:#243a55;--soft-muted:#5c7089;--soft-line:#dce6f1;--soft-blue:#286abc;--soft-warm:#ba7a36;--soft-edge:#ffffff;--soft-green:#2c7966;--soft-status:#e8f4ef;--soft-shadow:4px 6px 16px #7892b01a,-3px -3px 9px #ffffffb3;font-family:var(--primary-font-family,"Microsoft YaHei",system-ui,sans-serif);color:var(--soft-text);container-type:inline-size}
 :host([dark]){--soft-bg:#202d40;--soft-panel:#293a50;--soft-text:#ecf3fc;--soft-muted:#b5c5da;--soft-line:#40536c;--soft-edge:#40536c;--soft-status:#25483e;--soft-green:#8cdbbb;--soft-blue:#93c5fd;--soft-warm:#edba7e;--soft-shadow:5px 6px 14px #08101e4d,-3px -3px 8px #53637a24}

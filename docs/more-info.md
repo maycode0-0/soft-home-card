@@ -44,7 +44,7 @@ frontend:
    frontend:
      themes: !include_dir_merge_named themes
      extra_module_url:
-       - /local/soft-home/soft-home-more-info.js?v=1.4.0
+       - /local/soft-home/soft-home-more-info.js?v=1.4.1
    ```
 
    只合并已有配置，不重复添加 `frontend:`。已有其他 `extra_module_url` 项目时，把新地址追加到列表。原主题目录和已有主题加载方式可以保留。
@@ -53,7 +53,7 @@ frontend:
 
 `extra_module_url` 可让设置页直接加载扩展。已有的 HACS 设备卡片可以保留，手动安装的扩展独立更新。
 
-更新时替换 JS，将 URL 的缓存版本参数改为 `v=1.4.0`，再重启 HA 并刷新前端。以后更新时使用对应的数字版本。文件可通过 HA 地址 `/local/soft-home/soft-home-more-info.js?v=1.4.0` 检查是否能访问。
+更新时替换 JS，将 URL 的缓存版本参数改为 `v=1.4.1`，再重启 HA 并刷新前端。以后更新时使用对应的数字版本。文件可通过 HA 地址 `/local/soft-home/soft-home-more-info.js?v=1.4.1` 检查是否能访问。
 
 ## 替换范围
 
