@@ -52,7 +52,7 @@
 
 1. 从 [Releases](https://github.com/maycode0-0/soft-home-card/releases/latest) 下载 `soft-home-card.js`，或使用仓库的 `dist/soft-home-card.js`。
 2. 将文件放到 HA 配置目录的 `www/soft-home-card/soft-home-card.js`（常见完整路径为 `/config/www/soft-home-card/soft-home-card.js`）。
-3. 在仪表盘资源中添加 `/local/soft-home-card/soft-home-card.js?v=1.5.1`，类型选择 **JavaScript 模块**。
+3. 在仪表盘资源中添加 `/local/soft-home-card/soft-home-card.js?v=1.6.0`，类型选择 **JavaScript 模块**。
 4. 刷新后添加 Soft Home 卡片，在可视化编辑器里选择实体。
 
 若“资源”入口不可见，先在个人资料中开启高级模式。首次创建 `www` 目录后如出现 404，重启 HA 再访问。手动升级时替换 JS 并更新 URL 的版本参数。
@@ -123,7 +123,7 @@ washer:
 | 温湿度计 | 温度与湿度双读数、电量、历史详情 |
 | 门锁 | 锁状态、门磁、防撬、电池、最近开门、近 7 天最多 20 条记录、猫眼抓拍；临时密码与授权实体入口 |
 | 扫地机器人 | 清洁状态、进度、时间 / 面积 / 房间、启停回充；基站、回洗、烘干、地图及分房间参数展开显示 |
-| 摄像头 | HA 代理预览图、实时画面入口、ONVIF 云台与可绑定的云台按钮；录像日期 / 时间与查询 / 播放 / 停止回放实体 |
+| 摄像头 | HA 代理预览图、实时画面、欧瑞博和 ONVIF 云台、可绑定的云台按钮；录像日期 / 时间与查询 / 播放 / 停止回放实体 |
 
 在编辑器中选择具体设备后，展开「**设备专属功能与状态**」可修正自动匹配的实体。只匹配所选物理设备内唯一、名称明确且实体域相符的项目；多个候选时留空。已有卡片可手动绑定新增参数，或重新选择具体设备触发匹配（会清空旧绑定）。未绑定的实体功能不显示，未知值显示 `—`。
 
@@ -151,7 +151,9 @@ features:
 
 通过 Home Assistant 的 ONVIF 集成接入 TP-IPC 等摄像头后，选中 ONVIF 摄像头主实体并开始实时预览，即可使用上、下、左、右方向键。默认点按后短时连续移动。若设备只支持相对移动，在「摄像头专属功能与状态」中切换「ONVIF 云台模式」，或在 YAML 中设置 `onvif_ptz: RelativeMove`。固定镜头可以将模式设为「关闭」。手动绑定的云台按钮或脚本优先执行。回到预置位使用单独绑定的按钮或脚本。
 
-如果主实体使用欧瑞博集成，而同一台摄像头还通过 ONVIF 接入了 HA，可在编辑器里选择「独立 ONVIF 云台」，或用 `onvif_ptz_entity` 绑定该 ONVIF 摄像头。欧瑞博集成上报实时画质档位时，点卡片右上角的齿轮即可切换「分辨率」。已启用全局详情扩展时，选项位于详情弹窗中。切换档位会重新连接当前摄像头的实时画面。
+欧瑞博集成 2.0.0b15 起，上报 `ptz_supported: true` 的实时摄像头或 NVR 通道会在画面下方显示四向和停止按钮，暂停预览时也可操作。已绑定的云台按钮或脚本以及已配置的「独立 ONVIF 云台」优先使用。可在编辑器中选择独立 ONVIF 摄像头，或在 YAML 中设置 `onvif_ptz_entity`。
+
+欧瑞博集成上报实时画质档位时，点卡片右上角的齿轮即可切换「分辨率」。已启用全局详情扩展时，选项位于详情弹窗中。切换档位会重新连接当前摄像头的实时画面。
 
 执行 `npm run demo` 后打开 `http://127.0.0.1:8124/demo/redesign.html`，可操作新的 9 类布局，切换深浅主题、离线和只读状态。演示图像为本地 SVG 示意图。
 
@@ -281,7 +283,7 @@ npm run demo
 2. 在 `CHANGELOG.md` 添加对应版本说明；更新手动安装示例的版本参数。
 3. 运行 `npm run build && npm run check && npm test && npm run test:browser && npm run test:more-info`。
 4. 将源码、版本信息、锁文件和 `dist/` 下的 JS 一起提交并推送。
-5. 创建与版本一致的标签，例如 `git tag -a v1.5.1 -m "Soft Home Card v1.5.1"`，再执行 `git push origin v1.5.1`。
+5. 创建与版本一致的标签，例如 `git tag -a v1.6.0 -m "Soft Home Card v1.6.0"`，再执行 `git push origin v1.6.0`。
 
 GitHub Actions 会重新构建并检查提交的 JS 是否一致，运行逻辑测试与 Chromium 交互测试。全部通过后才创建 GitHub Release，附上卡片、详情扩展、固定入口和 `SHA256SUMS`。HACS 根据 Release 显示卡片更新。工作流使用 GitHub 自带的 `GITHUB_TOKEN`。
 

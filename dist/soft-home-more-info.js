@@ -1,4 +1,4 @@
-/* Soft Home More Info v1.5.1 | Optional global entity dialogs | No runtime dependencies */
+/* Soft Home More Info v1.6.0 | Optional global entity dialogs | No runtime dependencies */
 (() => {
 'use strict';
 // Generated from assets/devices. Do not edit by hand.
@@ -552,6 +552,7 @@ const LIGHT_DEVICES=['wall_light','spotlight','downlight','pendant_light','led_s
 const COVER_DEVICES=['curtain','screen','projector_lift'];
 const ORVIBO_PASSWORD_CARD='orvibo-smart-control-temp-password-card';
 const ONVIF_PTZ_DIRECTIONS={ptz_up:{tilt:'UP'},ptz_down:{tilt:'DOWN'},ptz_left:{pan:'LEFT'},ptz_right:{pan:'RIGHT'}};
+const CAMERA_PTZ_SERVICE='camera_ptz';
 const CAMERA_RESOLUTION_SERVICE='set_camera_stream_resolution';
 const DOOR_EVENT_PLACEHOLDERS=new Set(['','无','none','null','unknown','unavailable']);
 
@@ -616,11 +617,25 @@ async function resolveOrviboSnapshot(hass,mediaId){
   throw new Error('抓拍图片地址无效。');
 }
 
+function cameraPlatform(hass,entity){
+  const entry=Array.isArray(hass.entities)?hass.entities.find(item=>item.entity_id===entity):hass.entities?.[entity];
+  return entry?.platform;
+}
+
 function onvifPtzTarget(hass,c){
   if(c.device!=='camera'||DOMAIN(c.entity)!=='camera'||c.onvif_ptz==='off'||!hasService(hass,'onvif','ptz'))return '';
   const target=c.onvif_ptz_entity||c.entity;
-  const entry=Array.isArray(hass.entities)?hass.entities.find(item=>item.entity_id===target):hass.entities?.[target];
-  return DOMAIN(target)==='camera'&&entry?.platform==='onvif'?target:'';
+  return DOMAIN(target)==='camera'&&cameraPlatform(hass,target)==='onvif'?target:'';
+}
+
+function orviboPtzTarget(hass,c){
+  if(c.device!=='camera'||DOMAIN(c.entity)!=='camera'||!hasService(hass,'orvibo_smart_control',CAMERA_PTZ_SERVICE))return '';
+  const attrs=hass.states?.[c.entity]?.attributes;
+  if(attrs?.ptz_supported!==true||(attrs.video_mode!=null&&attrs.video_mode!=='live'))return '';
+  const platform=cameraPlatform(hass,c.entity);
+  if(platform&&platform!=='orvibo_smart_control')return '';
+  if(c.onvif_ptz_entity&&onvifPtzTarget(hass,c))return '';
+  return c.entity;
 }
 
 function cameraStreamResolution(hass,c){
@@ -633,12 +648,12 @@ function cameraStreamResolution(hass,c){
 }
 
 function deviceView(hass,c,v){
-  const fields={},onvif=onvifPtzTarget(hass,c);
+  const fields={},orviboPtz=orviboPtzTarget(hass,c),ptzTarget=orviboPtz||onvifPtzTarget(hass,c);
   for(const [key,definition] of Object.entries(DEVICE_FIELDS[c.device]||{})){
     const entity=c.features?.[key];
     if(!entity){
-      if(onvif&&Object.hasOwn(ONVIF_PTZ_DIRECTIONS,key)){
-        fields[key]={...definition,key,entity:onvif,disabled:!v.online||c.read_only||!available(hass.states?.[onvif])};
+      if(ptzTarget&&Object.hasOwn(ONVIF_PTZ_DIRECTIONS,key)){
+        fields[key]={...definition,key,entity:ptzTarget,disabled:!v.online||c.read_only||!available(hass.states?.[ptzTarget])};
       }
       continue;
     }
@@ -654,7 +669,8 @@ function deviceView(hass,c,v){
     }
     fields[key]={...definition,...metric,text,key,warning,on:state?.state==='on',disabled:!v.online||c.read_only||!actionAvailable(state)};
   }
-  return {fields,groups:group=>Object.values(fields).filter(field=>field.group===group)};
+  if(orviboPtz)fields.ptz_stop={key:'ptz_stop',name:'停止云台',group:'ptz',icon:'mdi:stop',entity:orviboPtz,disabled:!v.online||c.read_only};
+  return {fields,orviboPtz,groups:group=>Object.values(fields).filter(field=>field.group===group)};
 }
 
 // Settings open the HA entity dialog, preserving each integration's real options.
@@ -665,7 +681,10 @@ function deviceCommand(hass,c,key,input){
     if(!cameraStreamResolution(hass,c)?.choices.some(([id])=>id===input))throw new Error('当前摄像头不支持此分辨率。');
     return {domain:'orvibo_smart_control',service:CAMERA_RESOLUTION_SERVICE,data:{resolution:input},target:{entity_id:c.entity}};
   }
-  const onvif=!entity&&Object.hasOwn(ONVIF_PTZ_DIRECTIONS,key)&&onvifPtzTarget(hass,c);
+  const directionalPtz=Object.hasOwn(ONVIF_PTZ_DIRECTIONS,key);
+  const orvibo=!entity&&(directionalPtz||key==='ptz_stop')&&orviboPtzTarget(hass,c);
+  if(orvibo)return {domain:'orvibo_smart_control',service:CAMERA_PTZ_SERVICE,data:{direction:key.slice(4)},target:{entity_id:orvibo}};
+  const onvif=!entity&&directionalPtz&&onvifPtzTarget(hass,c);
   if(onvif){
     if(!available(hass.states?.[onvif]))throw new Error('云台实体暂不可用。');
     const movement=c.onvif_ptz==='RelativeMove'
@@ -823,7 +842,12 @@ function deviceLayout(card,v,art,extras,orviboDeviceId){
       <details class="device-details" data-device-section="access"><summary><span>${icon('tune-variant')}高级功能</span>${chevron}</summary>${accessContent}</details>`;
   }else if(c.device==='camera'){
     const live=card._live&&v.online,liveLabel=live?'暂停实时画面':'播放实时画面';
-    const picture=!live&&v.online?devicePicture(hass,c.entity):'',ptz=live?d.groups('ptz'):[];
+    const picture=!live&&v.online?devicePicture(hass,c.entity):'';
+    const ptzButtons=v.online&&(live||d.orviboPtz)?['ptz_up','ptz_left','ptz_stop','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>{
+      const area=key==='ptz_stop'?'home':key==='ptz_home'&&f.ptz_stop?'3 / 3':key.slice(4);
+      const field=f[key];
+      return `<button style="grid-area:${area}" data-feature="${key}" aria-label="${E(field.name)}" ${field.disabled||card._ptzLocked?'disabled':''}>${icon(field.icon.replace('mdi:',''))}</button>`;
+    }).join(''):'';
     const cameraSettings=tiles(d.groups('settings'));
     const resolution=detail?cameraStreamResolution(hass,c):null;
     const preview=live?'<div data-stream-host><slot name="camera-stream"></slot></div>':picture?
@@ -838,7 +862,7 @@ function deviceLayout(card,v,art,extras,orviboDeviceId){
       ${v.online?`<button class="camera-live" data-live aria-label="${liveLabel}" title="${liveLabel}">${icon(live?'pause':'play')}</button>`:''}
     </section>
       ${resolution?`<label class="camera-resolution">分辨率<select aria-label="分辨率" data-control="camera-resolution" ${!v.online||c.read_only||card._busy.has('camera-resolution')?'disabled':''}>${resolution.choices.map(([id,label])=>`<option value="${E(id)}" ${id===resolution.value?'selected':''}>${E(label)}</option>`).join('')}</select></label>`:''}
-      ${ptz.length?`<section class="ptz-section"><div><span class="section-caption">云台控制</span><p class="device-note">点按调整镜头方向</p></div><div class="ptz-pad">${['ptz_up','ptz_left','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>`<button style="grid-area:${key.replace('ptz_','')}" data-feature="${key}" aria-label="${E(f[key].name)}" ${f[key].disabled||card._ptzLocked?'disabled':''}>${icon(f[key].icon.replace('mdi:',''))}</button>`).join('')}</div></section>`:''}
+      ${ptzButtons?`<section class="ptz-section"><div><span class="section-caption">云台控制</span><p class="device-note">点按调整镜头方向</p></div><div class="ptz-pad">${ptzButtons}</div></section>`:''}
       ${cameraSettings?`<div class="camera-controls">${cameraSettings}</div>`:''}${section('playback','录像回放',d.groups('playback'))}`;
   }
   const customMetrics=c.metrics&&c.show_stats?v.metrics:[];
@@ -1121,7 +1145,7 @@ const DEVICE_CSS=`
 @media(hover:hover) and (pointer:fine){
   .camera-preview[data-playing]:not(:hover) .camera-live:not(:focus-visible){opacity:0;pointer-events:none}
 }
-.ptz-section{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:18px 0;padding-inline:8px}.ptz-section .section-caption{margin:0 0 5px}.ptz-pad{display:grid;grid-template-areas:'. up .' 'left home right' '. down .';grid-template-columns:repeat(3,44px);grid-template-rows:repeat(3,44px);gap:3px;background:var(--soft-panel);padding:8px;border-radius:50%;border:1px solid var(--soft-edge);box-shadow:var(--soft-shadow);flex-shrink:0}.ptz-pad button{border:0;background:transparent;display:flex;align-items:center;justify-content:center;padding:5px;min-height:0;border-radius:50%}.ptz-pad [data-feature=ptz_home]{background:var(--soft-bg);color:var(--accent)}.ptz-pad ha-icon{--mdc-icon-size:19px}
+.ptz-section{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:18px 0;padding-inline:8px}.ptz-section .section-caption{margin:0 0 5px}.ptz-pad{display:grid;grid-template-areas:'. up .' 'left home right' '. down .';grid-template-columns:repeat(3,44px);grid-template-rows:repeat(3,44px);gap:3px;background:var(--soft-panel);padding:8px;border-radius:50%;border:1px solid var(--soft-edge);box-shadow:var(--soft-shadow);flex-shrink:0}.ptz-pad button{border:0;background:transparent;display:flex;align-items:center;justify-content:center;padding:5px;min-height:0;border-radius:50%}.ptz-pad [data-feature=ptz_home],.ptz-pad [data-feature=ptz_stop]{background:var(--soft-bg);color:var(--accent)}.ptz-pad ha-icon{--mdc-icon-size:19px}
 .vacuum-controls [data-command=start]{background:var(--device-action);border-color:var(--device-action)}
 @container(max-width:340px){.device-card{padding:17px}.device-header .name{font-size:18px}.device-header .status{max-width:79px}.device-header .icon-button{width:44px;height:44px}.device-value{font-size:42px}.device-overview{grid-template-columns:minmax(0,1fr) minmax(0,45%);padding:13px;margin:17px 0}.device-card .control-surface{padding:13px}.feature-tile{gap:6px;padding:10px 8px}.feature-tile>ha-icon{--mdc-icon-size:17px}.feature-tile .tile-trailing ha-icon{--mdc-icon-size:18px}.sensor-reading .device-value{font-size:35px}.sensor-reading .device-value small{font-size:13px}.fridge-overview{gap:10px}.temperature-zone{padding:10px}.mini-reading{gap:3px}.mini-reading strong{font-size:13px}}
 @container(max-width:260px){.device-card{padding:14px}.device-header .name{font-size:16px}.device-header .status{display:none}.feature-grid{grid-template-columns:1fr}.device-value{font-size:34px}.device-value small{font-size:14px}.device-overview{min-height:145px;grid-template-columns:minmax(0,1fr) minmax(0,44%);padding:10px;gap:3px}.device-overview .hero{height:140px}.temperature-zone .device-value{font-size:25px}.sensor-reading .device-value{font-size:30px}.fridge-overview{grid-template-columns:minmax(0,40%) minmax(0,1fr)}.fridge-overview .hero{height:210px}.battery-badge{padding:4px;font-size:11px}.device-state{font-size:22px}.device-card .stepper output{font-size:19px}.device-card .stepper button{flex-basis:44px}.device-card .cover-controls .button-row button{font-size:10px;padding:5px 2px}.environment-readings{grid-template-columns:1fr}.mini-reading{justify-content:flex-start;padding:8px 0}.mini-reading+.mini-reading{border-left:0;border-top:1px solid var(--soft-line)}.mini-reading>span{display:flex;justify-content:space-between;width:100%;align-items:center}.ptz-section{flex-wrap:wrap}.sensor-footer{flex-wrap:wrap}.recent-event{flex-wrap:wrap}}
@@ -1687,8 +1711,8 @@ class SoftHomeCard extends HTMLElement {
     const orviboDeviceId=!c.read_only&&!c.features?.temporary_code&&!c.features?.authorizations?orviboLockDevice(this._hass,c,v,'list_temp_passwords'):'';
     this._syncSnapshotArchive(c,v);
     const archive=this._snapshotArchive;
-    const onvif=onvifPtzTarget(this._hass,c),resolution=cameraStreamResolution(this._hass,c);
-    const renderKey=JSON.stringify([v,w,c,Object.values(c.features||{}).map(id=>this._hass.states?.[id]),this._hass.states?.[c.entity],onvif,this._hass.states?.[onvif]?.state,resolution,orviboDeviceId,archive?.key,archive?.loading,archive?.items,archive?.error,this._history,this._historyOpen,this._live,this._ptzLocked,[...this._busy],this._error,dark]);if(renderKey===this._lastRender)return;this._lastRender=renderKey;
+    const onvif=onvifPtzTarget(this._hass,c),orviboPtz=orviboPtzTarget(this._hass,c),resolution=cameraStreamResolution(this._hass,c);
+    const renderKey=JSON.stringify([v,w,c,Object.values(c.features||{}).map(id=>this._hass.states?.[id]),this._hass.states?.[c.entity],onvif,this._hass.states?.[onvif]?.state,orviboPtz,resolution,orviboDeviceId,archive?.key,archive?.loading,archive?.items,archive?.error,this._history,this._historyOpen,this._live,this._ptzLocked,[...this._busy],this._error,dark]);if(renderKey===this._lastRender)return;this._lastRender=renderKey;
     const focused=this.shadowRoot.activeElement;
     const focusKind=focused?.hasAttribute('data-control')?'control':'command',focusKey=focused?.dataset?.[focusKind];
     const focusIndex=focusKey?[...this.shadowRoot.querySelectorAll(`[data-${focusKind}]`)].filter(el=>el.dataset[focusKind]===focusKey).indexOf(focused):-1;

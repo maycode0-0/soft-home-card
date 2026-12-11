@@ -122,6 +122,53 @@ test('ONVIF PTZ targets only the configured camera and preserves explicit contro
     assert.throws(()=>deviceCommand(h,c,'ptz_up'));
   }
 });
+test('ORVIBO PTZ uses live camera capability, preserves bindings and rechecks permissions',()=>{
+  const h=createMock(),c=validateConfig({device:'camera',entity:'camera.orvibo_channel_3'});
+  const camera=h.states[c.entity]=state(c.entity,'idle',{video_mode:'live',ptz_supported:true});
+  const ptz=(config=c)=>deviceView(h,config,buildView(h,config)).groups('ptz');
+  assert.deepEqual(ptz(),[]);
+  assert.throws(()=>deviceCommand(h,c,'ptz_up'));
+  h.services.orvibo_smart_control={camera_ptz:{}};
+  assert.deepEqual(ptz().map(field=>[field.key,field.entity,field.disabled]),
+    ['up','down','left','right','stop'].map(direction=>['ptz_'+direction,c.entity,false]));
+  for(const direction of ['up','down','left','right','stop'])assert.deepEqual(deviceCommand(h,c,'ptz_'+direction),{
+    domain:'orvibo_smart_control',service:'camera_ptz',data:{direction},target:{entity_id:c.entity},
+  });
+  assert.throws(()=>deviceCommand(h,c,'ptz_home'));
+
+  const manual={...c,features:{ptz_left:'button.camera_ptz_left',ptz_home:'button.camera_ptz_home'}};
+  assert.equal(deviceCommand(h,manual,'ptz_left').target.entity_id,manual.features.ptz_left);
+  assert.equal(deviceCommand(h,manual,'ptz_home').target.entity_id,manual.features.ptz_home);
+  assert.equal(deviceCommand(h,manual,'ptz_right').service,'camera_ptz');
+  const onvif='camera.onvif_channel_3',linked={...c,onvif_ptz_entity:onvif};
+  h.entities[onvif]={entity_id:onvif,platform:'onvif'};
+  h.states[onvif]=state(onvif,'idle');h.services.onvif={ptz:{}};
+  assert.equal(deviceCommand(h,linked,'ptz_left').target.entity_id,onvif);
+  assert.equal(ptz(linked).length,4);
+  assert.equal(deviceCommand(h,{...linked,onvif_ptz:'off'},'ptz_left').target.entity_id,c.entity);
+
+  const readOnly={...c,read_only:true};
+  assert.ok(ptz(readOnly).every(field=>field.disabled));
+  assert.throws(()=>deviceCommand(h,readOnly,'ptz_stop'));
+  h.connected=false;
+  assert.ok(ptz().every(field=>field.disabled));
+  assert.throws(()=>deviceCommand(h,c,'ptz_stop'));
+  h.connected=true;
+  camera.state='unavailable';
+  assert.ok(ptz().every(field=>field.disabled));
+  assert.throws(()=>deviceCommand(h,c,'ptz_left'));
+  camera.state='idle';
+  for(const attributes of [{ptz_supported:false},{ptz_supported:'true'}, {ptz_supported:true,video_mode:'hdd_playback'}]){
+    camera.attributes=attributes;
+    assert.deepEqual(ptz(),[]);
+    assert.throws(()=>deviceCommand(h,c,'ptz_stop'));
+  }
+  camera.attributes={ptz_supported:true};
+  h.entities[c.entity]={entity_id:c.entity,platform:'generic'};
+  assert.deepEqual(ptz(),[]);
+  assert.throws(()=>deviceCommand(h,c,'ptz_left'));
+});
+
 test('camera pictures accept HA proxies and reject executable or data URLs',()=>{
   const h=createMock(),id='camera.balcony';
   for(const url of ['javascript:alert(1)','data:image/svg+xml,hi','//other.example/test']){h.states[id].attributes.entity_picture=url;assert.equal(devicePicture(h,id),'');}

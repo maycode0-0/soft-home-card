@@ -521,6 +521,7 @@ try{
     await stream.evaluate(el=>{window.originalCameraPlayer=el;});
     await camera.getByRole('button',{name:'向左',exact:true}).click();await wait();
     assert.deepEqual(await page.evaluate(()=>mock.calls.at(-1)),{domain:'button',service:'press',data:{},target:{entity_id:'button.camera_ptz_left'}});
+    await camera.locator('[data-feature=ptz_left]:enabled').waitFor();
     await evaluate(()=>{mock.states['camera.balcony']={...mock.states['camera.balcony'],last_updated:new Date().toISOString()};mock.notify();});
     assert.equal(await stream.evaluate(el=>el===originalCameraPlayer&&el.connections===1&&!el.disconnections),true);
     assert.equal(await preview.locator('.status').innerText(),'实时预览');
@@ -540,6 +541,33 @@ try{
     assert.equal(await camera.locator('.ptz-pad').count(),0);
     assert.equal(await preview.locator('.status').innerText(),'待机');
     assert.equal(await page.evaluate(()=>originalCameraPlayer.disconnections),1);
+  });
+  await check('ORVIBO PTZ appears when its service arrives and works with the preview paused',async()=>{
+    const camera=page.locator('soft-home-card').nth(22),entityId='camera.balcony';
+    await evaluate(()=>{
+      const card=cards[22],config=card._config,id=config.entity,state=mock.states[id],services=mock.services;
+      window.restoreOrviboPtz=()=>{
+        mock.states[id]=state;mock.services=services;card.setConfig(config);mock.notify();
+      };
+      card.setConfig({device:'camera',entity:id});
+      mock.states[id]={...state,state:'idle',attributes:{...state.attributes,video_mode:'live',ptz_supported:true}};
+      mock.notify();
+    });
+    const pad=camera.locator('.ptz-pad');
+    assert.equal(await pad.count(),0);
+    await evaluate(()=>{mock.services={...mock.services,orvibo_smart_control:{camera_ptz:{}}};mock.notify();});
+    await pad.waitFor();
+    assert.equal(await pad.getByRole('button').count(),5);
+    assert.equal(await camera.locator('ha-camera-stream').count(),0);
+    for(const [name,direction] of [['向左','left'],['停止云台','stop']]){
+      await pad.getByRole('button',{name,exact:true}).click();
+      assert.deepEqual(await page.evaluate(()=>mock.calls.at(-1)),{
+        domain:'orvibo_smart_control',service:'camera_ptz',data:{direction},target:{entity_id:entityId},
+      });
+    }
+    await evaluate(()=>{delete mock.services.orvibo_smart_control.camera_ptz;mock.notify();});
+    await pad.waitFor({state:'detached'});
+    await evaluate(()=>window.restoreOrviboPtz());
   });
   await check('camera resolution opens under the gear with the standalone card',async()=>{
     const camera=page.locator('soft-home-card').nth(22),entityId='camera.balcony';

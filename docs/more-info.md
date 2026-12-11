@@ -44,7 +44,7 @@ frontend:
    frontend:
      themes: !include_dir_merge_named themes
      extra_module_url:
-       - /local/soft-home/soft-home-more-info.js?v=1.5.1
+       - /local/soft-home/soft-home-more-info.js?v=1.6.0
    ```
 
    只合并已有配置，不重复添加 `frontend:`。已有其他 `extra_module_url` 项目时，把新地址追加到列表。原主题目录和已有主题加载方式可以保留。
@@ -53,7 +53,7 @@ frontend:
 
 `extra_module_url` 可让设置页直接加载扩展。已有的 HACS 设备卡片可以保留，手动安装的扩展独立更新。
 
-更新时替换 JS，将 URL 的缓存版本参数改为 `v=1.5.1`，再重启 HA 并刷新前端。以后更新时使用对应的数字版本。文件可通过 HA 地址 `/local/soft-home/soft-home-more-info.js?v=1.5.1` 检查是否能访问。
+更新时替换 JS，将 URL 的缓存版本参数改为 `v=1.6.0`，再重启 HA 并刷新前端。以后更新时使用对应的数字版本。文件可通过 HA 地址 `/local/soft-home/soft-home-more-info.js?v=1.6.0` 检查是否能访问。
 
 ## 替换范围
 
@@ -64,7 +64,7 @@ frontend:
 | `cover` | 窗帘／幕布／升降支架；打开、停止、关闭与实际行程；车库门等使用通用面板 |
 | `water_heater`、`vacuum` | 热水与清扫的现有 Soft Home 控件 |
 | `lock` | 真实门锁提供上锁／解锁、最近开门和已绑定的门锁功能；欧瑞博可浏览本地抓拍及打开授权面板；童锁使用独立的按键保护面板；要求 PIN 时在弹窗内使用 HA 门锁控件 |
-| `camera` | 点卡片右上角齿轮进入详情。设备提供分辨率档位时可在详情画面下方切换，播放时显示可用的云台控制。可直接打开绑定的回放日期与时间实体 |
+| `camera` | 点卡片右上角齿轮进入详情。支持切换设备提供的分辨率、操作可用的云台，以及打开绑定的回放日期与时间实体。欧瑞博原生云台在暂停预览时也可操作 |
 | `media_player` | 播放／暂停、切歌、停止、音量、静音、输入源和播放进度按实体能力显示，其他媒体选项在「更多设备控制」中查看 |
 | `fan`、`switch`、`input_boolean` | 开关与支持的风速／预设模式 |
 | `number`、`input_number`、`select`、`input_select` | 实体上报的数值范围、步长与选项 |

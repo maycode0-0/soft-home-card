@@ -136,7 +136,12 @@ export function deviceLayout(card,v,art,extras,orviboDeviceId){
       <details class="device-details" data-device-section="access"><summary><span>${icon('tune-variant')}高级功能</span>${chevron}</summary>${accessContent}</details>`;
   }else if(c.device==='camera'){
     const live=card._live&&v.online,liveLabel=live?'暂停实时画面':'播放实时画面';
-    const picture=!live&&v.online?devicePicture(hass,c.entity):'',ptz=live?d.groups('ptz'):[];
+    const picture=!live&&v.online?devicePicture(hass,c.entity):'';
+    const ptzButtons=v.online&&(live||d.orviboPtz)?['ptz_up','ptz_left','ptz_stop','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>{
+      const area=key==='ptz_stop'?'home':key==='ptz_home'&&f.ptz_stop?'3 / 3':key.slice(4);
+      const field=f[key];
+      return `<button style="grid-area:${area}" data-feature="${key}" aria-label="${E(field.name)}" ${field.disabled||card._ptzLocked?'disabled':''}>${icon(field.icon.replace('mdi:',''))}</button>`;
+    }).join(''):'';
     const cameraSettings=tiles(d.groups('settings'));
     const resolution=detail?cameraStreamResolution(hass,c):null;
     const preview=live?'<div data-stream-host><slot name="camera-stream"></slot></div>':picture?
@@ -151,7 +156,7 @@ export function deviceLayout(card,v,art,extras,orviboDeviceId){
       ${v.online?`<button class="camera-live" data-live aria-label="${liveLabel}" title="${liveLabel}">${icon(live?'pause':'play')}</button>`:''}
     </section>
       ${resolution?`<label class="camera-resolution">分辨率<select aria-label="分辨率" data-control="camera-resolution" ${!v.online||c.read_only||card._busy.has('camera-resolution')?'disabled':''}>${resolution.choices.map(([id,label])=>`<option value="${E(id)}" ${id===resolution.value?'selected':''}>${E(label)}</option>`).join('')}</select></label>`:''}
-      ${ptz.length?`<section class="ptz-section"><div><span class="section-caption">云台控制</span><p class="device-note">点按调整镜头方向</p></div><div class="ptz-pad">${['ptz_up','ptz_left','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>`<button style="grid-area:${key.replace('ptz_','')}" data-feature="${key}" aria-label="${E(f[key].name)}" ${f[key].disabled||card._ptzLocked?'disabled':''}>${icon(f[key].icon.replace('mdi:',''))}</button>`).join('')}</div></section>`:''}
+      ${ptzButtons?`<section class="ptz-section"><div><span class="section-caption">云台控制</span><p class="device-note">点按调整镜头方向</p></div><div class="ptz-pad">${ptzButtons}</div></section>`:''}
       ${cameraSettings?`<div class="camera-controls">${cameraSettings}</div>`:''}${section('playback','录像回放',d.groups('playback'))}`;
   }
   const customMetrics=c.metrics&&c.show_stats?v.metrics:[];

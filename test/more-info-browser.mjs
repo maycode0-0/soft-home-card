@@ -155,9 +155,10 @@ try{
     await page.evaluate(id=>{
       const {mock,root}=moreInfoDemo;
       mock.states[id]={...mock.states[id],state:'idle',attributes:{...mock.states[id].attributes,
-        stream_resolution:'integration',stream_resolution_options:{integration:'跟随集成设置',100:'标清 · 640×360',101:'高清 · 1920×1080'}}};
-      mock.services.orvibo_smart_control={...mock.services.orvibo_smart_control,set_camera_stream_resolution:{}};
-      window.softHomeMoreInfoConfig={entities:{[id]:{features:{ptz_left:'button.camera_ptz_left',playback_date:'date.camera_playback_date'}}}};
+        video_mode:'live',ptz_supported:true,stream_resolution:'integration',
+        stream_resolution_options:{integration:'跟随集成设置',100:'标清 · 640×360',101:'高清 · 1920×1080'}}};
+      mock.services.orvibo_smart_control={...mock.services.orvibo_smart_control,camera_ptz:{},set_camera_stream_resolution:{}};
+      window.softHomeMoreInfoConfig={entities:{[id]:{features:{playback_date:'date.camera_playback_date'}}}};
       mock.notify();
       const card=document.createElement('soft-home-card');
       card.id='camera-gear-test';
@@ -173,7 +174,7 @@ try{
     assert.equal(await dialog.locator('.extra-entity-controls').isVisible(),false);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'待机');
     assert.equal(await dialog.getByText('待机',{exact:true}).filter({visible:true}).count(),1);
-    assert.equal(await dialog.locator('.ptz-pad').count(),0);
+    assert.equal(await dialog.locator('.ptz-pad button').count(),5);
     assert.equal(await dialog.getByRole('button',{name:'原生详情',exact:true}).count(),0);
     assert.equal(await dialog.getByRole('button',{name:'播放实时画面',exact:true}).count(),1);
     await dialog.getByRole('button',{name:'播放实时画面',exact:true}).click();
@@ -207,7 +208,9 @@ try{
     });
     await dialog.locator('[data-feature=ptz_left]').click();
     await sending.waitFor();
-    assert.equal(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)?.target?.entity_id),'button.camera_ptz_left');
+    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)),{
+      domain:'orvibo_smart_control',service:'camera_ptz',data:{direction:'left'},target:{entity_id:entityId},
+    });
     assert.deepEqual(await frame.boundingBox(),idleSize);
     await page.evaluate(id=>{
       const {mock}=moreInfoDemo;
@@ -248,7 +251,10 @@ try{
     await dialog.locator('.camera-preview').hover({position:{x:12,y:12}});
     await dialog.getByRole('button',{name:'暂停实时画面',exact:true}).click();
     await stream.waitFor({state:'detached'});
-    assert.equal(await dialog.locator('.ptz-pad').count(),0);
+    await dialog.getByRole('button',{name:'停止云台',exact:true}).click();
+    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)),{
+      domain:'orvibo_smart_control',service:'camera_ptz',data:{direction:'stop'},target:{entity_id:entityId},
+    });
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'待机');
     assert.equal(await page.evaluate(()=>originalDialogPlayer.disconnections),1);
     await dialog.locator('[data-device-section=playback] summary').click();
