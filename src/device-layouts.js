@@ -137,7 +137,7 @@ export function deviceLayout(card,v,art,extras,orviboDeviceId){
   }else if(c.device==='camera'){
     const live=card._live&&v.online,liveLabel=live?'暂停实时画面':'播放实时画面';
     const picture=!live&&v.online?devicePicture(hass,c.entity):'';
-    const ptzButtons=v.online&&(live||d.orviboPtz)?['ptz_up','ptz_left','ptz_stop','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>{
+    const ptzButtons=live?['ptz_up','ptz_left','ptz_stop','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>{
       const area=key==='ptz_stop'?'home':key==='ptz_home'&&f.ptz_stop?'3 / 3':key.slice(4);
       const field=f[key];
       return `<button style="grid-area:${area}" data-feature="${key}" aria-label="${E(field.name)}" ${field.disabled||card._ptzLocked?'disabled':''}>${icon(field.icon.replace('mdi:',''))}</button>`;

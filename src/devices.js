@@ -123,7 +123,7 @@ export function deviceView(hass,c,v){
     fields[key]={...definition,...metric,text,key,warning,on:state?.state==='on',disabled:!v.online||c.read_only||!actionAvailable(state)};
   }
   if(orviboPtz)fields.ptz_stop={key:'ptz_stop',name:'停止云台',group:'ptz',icon:'mdi:stop',entity:orviboPtz,disabled:!v.online||c.read_only};
-  return {fields,orviboPtz,groups:group=>Object.values(fields).filter(field=>field.group===group)};
+  return {fields,groups:group=>Object.values(fields).filter(field=>field.group===group)};
 }
 
 // Settings open the HA entity dialog, preserving each integration's real options.

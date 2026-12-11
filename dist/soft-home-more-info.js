@@ -1,4 +1,4 @@
-/* Soft Home More Info v1.6.0 | Optional global entity dialogs | No runtime dependencies */
+/* Soft Home More Info v1.6.1 | Optional global entity dialogs | No runtime dependencies */
 (() => {
 'use strict';
 // Generated from assets/devices. Do not edit by hand.
@@ -670,7 +670,7 @@ function deviceView(hass,c,v){
     fields[key]={...definition,...metric,text,key,warning,on:state?.state==='on',disabled:!v.online||c.read_only||!actionAvailable(state)};
   }
   if(orviboPtz)fields.ptz_stop={key:'ptz_stop',name:'停止云台',group:'ptz',icon:'mdi:stop',entity:orviboPtz,disabled:!v.online||c.read_only};
-  return {fields,orviboPtz,groups:group=>Object.values(fields).filter(field=>field.group===group)};
+  return {fields,groups:group=>Object.values(fields).filter(field=>field.group===group)};
 }
 
 // Settings open the HA entity dialog, preserving each integration's real options.
@@ -843,7 +843,7 @@ function deviceLayout(card,v,art,extras,orviboDeviceId){
   }else if(c.device==='camera'){
     const live=card._live&&v.online,liveLabel=live?'暂停实时画面':'播放实时画面';
     const picture=!live&&v.online?devicePicture(hass,c.entity):'';
-    const ptzButtons=v.online&&(live||d.orviboPtz)?['ptz_up','ptz_left','ptz_stop','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>{
+    const ptzButtons=live?['ptz_up','ptz_left','ptz_stop','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>{
       const area=key==='ptz_stop'?'home':key==='ptz_home'&&f.ptz_stop?'3 / 3':key.slice(4);
       const field=f[key];
       return `<button style="grid-area:${area}" data-feature="${key}" aria-label="${E(field.name)}" ${field.disabled||card._ptzLocked?'disabled':''}>${icon(field.icon.replace('mdi:',''))}</button>`;

@@ -174,7 +174,7 @@ try{
     assert.equal(await dialog.locator('.extra-entity-controls').isVisible(),false);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'待机');
     assert.equal(await dialog.getByText('待机',{exact:true}).filter({visible:true}).count(),1);
-    assert.equal(await dialog.locator('.ptz-pad button').count(),5);
+    assert.equal(await dialog.locator('.ptz-pad').count(),0);
     assert.equal(await dialog.getByRole('button',{name:'原生详情',exact:true}).count(),0);
     assert.equal(await dialog.getByRole('button',{name:'播放实时画面',exact:true}).count(),1);
     await dialog.getByRole('button',{name:'播放实时画面',exact:true}).click();
@@ -193,6 +193,7 @@ try{
     assert.equal(await dialog.locator('.camera-preview').isVisible(),true);
     assert.equal(await stream.evaluate(el=>el.stateObj.entity_id),entityId);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'实时预览');
+    assert.equal(await dialog.locator('.ptz-pad button').count(),5);
     await stream.evaluate(el=>{window.originalDialogPlayer=el;});
     const frame=dialog.locator('dialog[open]'),idleSize=await frame.boundingBox();
     const sending=dialog.getByRole('status').filter({hasText:'正在发送操作…'});
@@ -220,6 +221,10 @@ try{
     },entityId);
     await dialog.locator('[data-feature=ptz_left]:enabled').waitFor();
     assert.deepEqual(await frame.boundingBox(),idleSize);
+    await dialog.getByRole('button',{name:'停止云台',exact:true}).click();
+    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)),{
+      domain:'orvibo_smart_control',service:'camera_ptz',data:{direction:'stop'},target:{entity_id:entityId},
+    });
     assert.equal(await stream.evaluate(el=>el===originalDialogPlayer&&el.connections===1&&!el.disconnections),true);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'实时预览');
     await page.evaluate(id=>{
@@ -251,10 +256,7 @@ try{
     await dialog.locator('.camera-preview').hover({position:{x:12,y:12}});
     await dialog.getByRole('button',{name:'暂停实时画面',exact:true}).click();
     await stream.waitFor({state:'detached'});
-    await dialog.getByRole('button',{name:'停止云台',exact:true}).click();
-    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)),{
-      domain:'orvibo_smart_control',service:'camera_ptz',data:{direction:'stop'},target:{entity_id:entityId},
-    });
+    assert.equal(await dialog.locator('.ptz-pad').count(),0);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'待机');
     assert.equal(await page.evaluate(()=>originalDialogPlayer.disconnections),1);
     await dialog.locator('[data-device-section=playback] summary').click();

@@ -542,7 +542,7 @@ try{
     assert.equal(await preview.locator('.status').innerText(),'待机');
     assert.equal(await page.evaluate(()=>originalCameraPlayer.disconnections),1);
   });
-  await check('ORVIBO PTZ appears when its service arrives and works with the preview paused',async()=>{
+  await check('ORVIBO PTZ only appears during live preview while its service is available',async()=>{
     const camera=page.locator('soft-home-card').nth(22),entityId='camera.balcony';
     await evaluate(()=>{
       const card=cards[22],config=card._config,id=config.entity,state=mock.states[id],services=mock.services;
@@ -551,14 +551,15 @@ try{
       };
       card.setConfig({device:'camera',entity:id});
       mock.states[id]={...state,state:'idle',attributes:{...state.attributes,video_mode:'live',ptz_supported:true}};
+      mock.services={...services,orvibo_smart_control:{camera_ptz:{}}};
       mock.notify();
     });
     const pad=camera.locator('.ptz-pad');
     assert.equal(await pad.count(),0);
-    await evaluate(()=>{mock.services={...mock.services,orvibo_smart_control:{camera_ptz:{}}};mock.notify();});
+    await camera.getByRole('button',{name:'播放实时画面',exact:true}).click();
     await pad.waitFor();
     assert.equal(await pad.getByRole('button').count(),5);
-    assert.equal(await camera.locator('ha-camera-stream').count(),0);
+    assert.equal(await camera.locator('ha-camera-stream').count(),1);
     for(const [name,direction] of [['向左','left'],['停止云台','stop']]){
       await pad.getByRole('button',{name,exact:true}).click();
       assert.deepEqual(await page.evaluate(()=>mock.calls.at(-1)),{
@@ -566,6 +567,11 @@ try{
       });
     }
     await evaluate(()=>{delete mock.services.orvibo_smart_control.camera_ptz;mock.notify();});
+    await pad.waitFor({state:'detached'});
+    await evaluate(()=>{mock.services.orvibo_smart_control.camera_ptz={};mock.notify();});
+    await pad.waitFor();
+    await camera.getByRole('button',{name:'暂停实时画面',exact:true}).focus();
+    await page.keyboard.press('Enter');
     await pad.waitFor({state:'detached'});
     await evaluate(()=>window.restoreOrviboPtz());
   });
