@@ -5,6 +5,7 @@ export const LIGHT_DEVICES=['wall_light','spotlight','downlight','pendant_light'
 export const COVER_DEVICES=['curtain','screen','projector_lift'];
 export const ORVIBO_PASSWORD_CARD='orvibo-smart-control-temp-password-card';
 const ONVIF_PTZ_DIRECTIONS={ptz_up:{tilt:'UP'},ptz_down:{tilt:'DOWN'},ptz_left:{pan:'LEFT'},ptz_right:{pan:'RIGHT'}};
+const CAMERA_RESOLUTION_SERVICE='set_camera_stream_resolution';
 const DOOR_EVENT_PLACEHOLDERS=new Set(['','无','none','null','unknown','unavailable']);
 
 export function doorEventLabel(item){
@@ -68,18 +69,29 @@ export async function resolveOrviboSnapshot(hass,mediaId){
   throw new Error('抓拍图片地址无效。');
 }
 
-export function onvifPtzAvailable(hass,c){
-  return c.device==='camera'&&DOMAIN(c.entity)==='camera'&&c.onvif_ptz!=='off'
-    &&hass.entities?.[c.entity]?.platform==='onvif'&&hasService(hass,'onvif','ptz');
+export function onvifPtzTarget(hass,c){
+  if(c.device!=='camera'||DOMAIN(c.entity)!=='camera'||c.onvif_ptz==='off'||!hasService(hass,'onvif','ptz'))return '';
+  const target=c.onvif_ptz_entity||c.entity;
+  const entry=Array.isArray(hass.entities)?hass.entities.find(item=>item.entity_id===target):hass.entities?.[target];
+  return DOMAIN(target)==='camera'&&entry?.platform==='onvif'?target:'';
+}
+
+export function cameraStreamResolution(hass,c){
+  if(c.device!=='camera'||!hasService(hass,'orvibo_smart_control',CAMERA_RESOLUTION_SERVICE))return null;
+  const attrs=hass.states?.[c.entity]?.attributes,options=attrs?.stream_resolution_options;
+  if(!options||typeof options!=='object'||Array.isArray(options))return null;
+  const choices=Object.entries(options).filter(([,label])=>typeof label==='string'&&label);
+  const value=attrs.stream_resolution;
+  return choices.length>1&&choices.some(([id])=>id===value)?{choices,value}:null;
 }
 
 export function deviceView(hass,c,v){
-  const fields={},onvif=onvifPtzAvailable(hass,c);
+  const fields={},onvif=onvifPtzTarget(hass,c);
   for(const [key,definition] of Object.entries(DEVICE_FIELDS[c.device]||{})){
     const entity=c.features?.[key];
     if(!entity){
       if(onvif&&Object.hasOwn(ONVIF_PTZ_DIRECTIONS,key)){
-        fields[key]={...definition,key,entity:c.entity,disabled:!v.online||c.read_only};
+        fields[key]={...definition,key,entity:onvif,disabled:!v.online||c.read_only||!available(hass.states?.[onvif])};
       }
       continue;
     }
@@ -99,14 +111,20 @@ export function deviceView(hass,c,v){
 }
 
 // Settings open the HA entity dialog, preserving each integration's real options.
-export function deviceCommand(hass,c,key){
+export function deviceCommand(hass,c,key,input){
   const entity=c.features?.[key],definition=DEVICE_FIELDS[c.device]?.[key];
   if(c.read_only||hass.connected===false||!available(hass.states?.[c.entity]))throw new Error('当前功能不可操作。');
-  if(!entity&&onvifPtzAvailable(hass,c)&&Object.hasOwn(ONVIF_PTZ_DIRECTIONS,key)){
+  if(key==='camera-resolution'){
+    if(!cameraStreamResolution(hass,c)?.choices.some(([id])=>id===input))throw new Error('当前摄像头不支持此分辨率。');
+    return {domain:'orvibo_smart_control',service:CAMERA_RESOLUTION_SERVICE,data:{resolution:input},target:{entity_id:c.entity}};
+  }
+  const onvif=!entity&&Object.hasOwn(ONVIF_PTZ_DIRECTIONS,key)&&onvifPtzTarget(hass,c);
+  if(onvif){
+    if(!available(hass.states?.[onvif]))throw new Error('云台实体暂不可用。');
     const movement=c.onvif_ptz==='RelativeMove'
       ?{move_mode:'RelativeMove',distance:0.1}
       :{move_mode:'ContinuousMove',distance:0.5,continuous_duration:0.4};
-    return {domain:'onvif',service:'ptz',data:{...ONVIF_PTZ_DIRECTIONS[key],...movement},target:{entity_id:c.entity}};
+    return {domain:'onvif',service:'ptz',data:{...ONVIF_PTZ_DIRECTIONS[key],...movement},target:{entity_id:onvif}};
   }
   if(!entity||!definition)throw new Error('未绑定该设备功能。');
   if(!actionAvailable(hass.states?.[entity]))throw new Error('当前功能不可操作。');

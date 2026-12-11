@@ -1,5 +1,5 @@
 import { escapeHTML, readMetric, number, DOMAIN } from './model.js';
-import { deviceView, devicePicture, doorEventLabel, doorLockBattery, LIGHT_DEVICES, COVER_DEVICES } from './devices.js';
+import { cameraStreamResolution, deviceView, devicePicture, doorEventLabel, doorLockBattery, LIGHT_DEVICES, COVER_DEVICES } from './devices.js';
 
 export function deviceLayout(card,v,art,extras,orviboDeviceId){
   const c=card._config,hass=card._hass,E=escapeHTML,d=deviceView(hass,c,v),f=d.fields;
@@ -138,6 +138,7 @@ export function deviceLayout(card,v,art,extras,orviboDeviceId){
     const live=card._live&&v.online,liveLabel=live?'暂停实时画面':'播放实时画面';
     const picture=!live&&v.online?devicePicture(hass,c.entity):'',ptz=live?d.groups('ptz'):[];
     const cameraSettings=tiles(d.groups('settings'));
+    const resolution=cameraStreamResolution(hass,c);
     const preview=live?'<div data-stream-host><slot name="camera-stream"></slot></div>':picture?
       `<img data-device-picture src="${E(picture)}" alt="${E(v.name)}预览">`:
       '<span class="media-unavailable">画面暂不可用</span>';
@@ -149,6 +150,7 @@ export function deviceLayout(card,v,art,extras,orviboDeviceId){
       </div>
       ${v.online?`<button class="camera-live" data-live aria-label="${liveLabel}" title="${liveLabel}">${icon(live?'pause':'play')}</button>`:''}
     </section>
+      ${resolution?`<label class="camera-resolution">分辨率<select aria-label="分辨率" data-control="camera-resolution" ${!v.online||c.read_only||card._busy.has('camera-resolution')?'disabled':''}>${resolution.choices.map(([id,label])=>`<option value="${E(id)}" ${id===resolution.value?'selected':''}>${E(label)}</option>`).join('')}</select></label>`:''}
       ${ptz.length?`<section class="ptz-section"><div><span class="section-caption">云台控制</span><p class="device-note">点按调整镜头方向</p></div><div class="ptz-pad">${['ptz_up','ptz_left','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>`<button style="grid-area:${key.replace('ptz_','')}" data-feature="${key}" aria-label="${E(f[key].name)}" ${f[key].disabled||card._ptzLocked?'disabled':''}>${icon(f[key].icon.replace('mdi:',''))}</button>`).join('')}</div></section>`:''}
       ${cameraSettings?`<div class="camera-controls">${cameraSettings}</div>`:''}${section('playback','录像回放',d.groups('playback'))}`;
   }

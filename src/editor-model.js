@@ -92,9 +92,13 @@ export function mainEntityScore(hass,kind,id) {
 export function entityOptions(hass,config,field) {
   const scope=entityScope(hass,config);if(!scope)return [];
   const states=hass?.states||{};
+  const separatePtz=field==='onvif_ptz_entity';
+  const entities=separatePtz?registryMap(hass?.entities,'entity_id'):{};
+  const ids=separatePtz?Object.keys(states):scope.entityIds;
   const role=field.startsWith('auxiliary.')?'auxiliary':field.startsWith('metrics.')?'metric':field;
   const eligible=id=>{
     const domain=DOMAIN(id);
+    if(separatePtz)return domain==='camera'&&entities[id]?.platform==='onvif';
     if(field.startsWith('washer.'))return (WASHER_FIELDS[field.slice(7)]?.domains||['sensor','binary_sensor','select','number','switch','light','lock','input_boolean']).includes(domain);
     if(field.startsWith('features.'))return !!DEVICE_FIELDS[config.device]?.[field.slice(9)]?.domains.includes(domain);
     if(role==='entity')return (MAIN_DOMAINS[config.device]||['sensor']).includes(domain);
@@ -102,7 +106,7 @@ export function entityOptions(hass,config,field) {
     if(['power_entity','progress_entity'].includes(role))return ['sensor','number','input_number'].includes(domain);
     return !['automation','scene','camera','update','image','event'].includes(domain);
   };
-  return scope.entityIds.filter(eligible).sort((a,b)=>role==='entity'?mainEntityScore(hass,config.device,b)-mainEntityScore(hass,config.device,a)||a.localeCompare(b):a.localeCompare(b)).map(id=>{
+  return ids.filter(eligible).sort((a,b)=>role==='entity'?mainEntityScore(hass,config.device,b)-mainEntityScore(hass,config.device,a)||a.localeCompare(b):a.localeCompare(b)).map(id=>{
     const a=states[id]?.attributes||{};return {value:id,label:a.friendly_name||id,description:id+(a.unit_of_measurement?` · ${a.unit_of_measurement}`:''),search:a.device_class||''};
   });
 }
@@ -120,7 +124,7 @@ export function selectDeviceScope(hass,config,key) {
 }
 export function clearEntityBindings(config) {
   const next={...config};
-  for(const key of ['device_id','entity_group','entity','primary_entity','primary_attribute','primary_label','primary_unit','secondary_entity','power_entity','progress_entity','auxiliary','metrics','actions','invert_position','washer','features','onvif_ptz'])delete next[key];
+  for(const key of ['device_id','entity_group','entity','primary_entity','primary_attribute','primary_label','primary_unit','secondary_entity','power_entity','progress_entity','auxiliary','metrics','actions','invert_position','washer','features','onvif_ptz','onvif_ptz_entity'])delete next[key];
   return next;
 }
 export function fieldLabels(kind) {

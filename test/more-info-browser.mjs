@@ -144,16 +144,19 @@ try{
     assert.equal(await dialog.getByText('123456',{exact:true}).count(),0);
     await close();
   });
-  await check('camera opens additional controls in place, preserves playback during PTZ and supports related details',async()=>{
+  await check('camera shows one preview, switches resolution, preserves playback during PTZ and opens related details',async()=>{
     const entityId='camera.balcony';
     await page.evaluate(id=>{
       const {mock}=moreInfoDemo;
-      mock.states[id]={...mock.states[id],state:'idle'};
+      mock.states[id]={...mock.states[id],state:'idle',attributes:{...mock.states[id].attributes,
+        stream_resolution:'integration',stream_resolution_options:{integration:'跟随集成设置',100:'标清 · 640×360',101:'高清 · 1920×1080'}}};
+      mock.services.orvibo_smart_control={...mock.services.orvibo_smart_control,set_camera_stream_resolution:{}};
       window.softHomeMoreInfoConfig={entities:{[id]:{features:{ptz_left:'button.camera_ptz_left',playback_date:'date.camera_playback_date'}}}};
       mock.notify();
     },entityId);
     await emit({entityId});
     await dialog.locator('.camera-preview').waitFor();
+    assert.equal(await dialog.locator('.extra-entity-controls').isVisible(),false);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'待机');
     assert.equal(await dialog.getByText('待机',{exact:true}).filter({visible:true}).count(),1);
     assert.equal(await dialog.locator('.ptz-pad').count(),0);
@@ -163,15 +166,16 @@ try{
     const native=dialog.locator('more-info-content');
     await native.waitFor({state:'attached'});
     assert.equal(await native.evaluate(el=>el.stateObj.entity_id),entityId);
-    await dialog.locator('.extra-entity-controls summary').click();
-    await native.waitFor({state:'detached'});
+    assert.equal(await dialog.locator('.camera-preview').isVisible(),false);
     await page.evaluate(()=>customElements.define('ha-camera-stream',class extends HTMLElement{
       connectedCallback(){this.connections=(this.connections||0)+1;}
       disconnectedCallback(){this.disconnections=(this.disconnections||0)+1;}
     }));
-    await dialog.getByRole('button',{name:'播放实时画面',exact:true}).click();
     const stream=dialog.locator('ha-camera-stream');
-    await stream.waitFor({state:'attached'});
+    await stream.waitFor({state:'attached',timeout:3000});
+    assert.equal(await native.count(),0);
+    assert.equal(await dialog.locator('.extra-entity-controls').isVisible(),false);
+    assert.equal(await dialog.locator('.camera-preview').isVisible(),true);
     assert.equal(await stream.evaluate(el=>el.stateObj.entity_id),entityId);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'实时预览');
     await stream.evaluate(el=>{window.originalDialogPlayer=el;});
@@ -201,6 +205,32 @@ try{
     assert.deepEqual(await frame.boundingBox(),idleSize);
     assert.equal(await stream.evaluate(el=>el===originalDialogPlayer&&el.connections===1&&!el.disconnections),true);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'实时预览');
+    await page.evaluate(id=>{
+      const {mock}=moreInfoDemo,callService=mock.callService;
+      mock.callService=async (...args)=>{
+        await callService(...args);
+        mock.callService=callService;
+        const state=mock.states[id];
+        mock.states[id]={...state,attributes:{...state.attributes,stream_resolution:args[2].resolution}};
+        mock.notify();
+      };
+      mock.notify();
+    },entityId);
+    await dialog.getByLabel('分辨率',{exact:true}).selectOption('101');
+    await page.waitForFunction(()=>originalDialogPlayer.disconnections===1);
+    assert.equal(await stream.count(),1);
+    assert.equal(await stream.evaluate(el=>el.stateObj.attributes.stream_resolution),'101');
+    assert.deepEqual(await page.evaluate(()=>moreInfoDemo.mock.calls.at(-1)),{
+      domain:'orvibo_smart_control',service:'set_camera_stream_resolution',data:{resolution:'101'},target:{entity_id:entityId},
+    });
+    await stream.evaluate(el=>{window.resizedDialogPlayer=el;});
+    fs.mkdirSync(path.join(root,'test-results'),{recursive:true});
+    await dialog.locator('dialog[open]').screenshot({path:path.join(root,'test-results/camera-resolution.png')});
+    await page.evaluate(()=>{moreInfoDemo.mock.rejectNext=true;});
+    await dialog.getByLabel('分辨率',{exact:true}).selectOption('100');
+    await dialog.getByRole('alert').filter({hasText:'设备连接失败'}).waitFor();
+    assert.equal(await dialog.getByLabel('分辨率',{exact:true}).inputValue(),'101');
+    assert.equal(await stream.evaluate(el=>el===resizedDialogPlayer&&el.connections===1&&!el.disconnections),true);
     await dialog.locator('.camera-preview').hover({position:{x:12,y:12}});
     await dialog.getByRole('button',{name:'暂停实时画面',exact:true}).click();
     await stream.waitFor({state:'detached'});
@@ -219,12 +249,8 @@ try{
     await dialog.locator('.camera-preview').waitFor();
     await dialog.getByRole('button',{name:'播放实时画面',exact:true}).click();
     await stream.waitFor({state:'attached'});
-    await dialog.locator('.extra-entity-controls summary').click();
-    await stream.waitFor({state:'detached'});
-    await native.waitFor({state:'attached'});
-    await dialog.getByRole('button',{name:'播放实时画面',exact:true}).click();
-    await native.waitFor({state:'detached'});
-    await stream.waitFor({state:'attached'});
+    assert.equal(await dialog.locator('.extra-entity-controls').isVisible(),false);
+    assert.equal(await native.count(),0);
     await close();
     await page.evaluate(()=>{window.softHomeMoreInfoConfig={};});
   });

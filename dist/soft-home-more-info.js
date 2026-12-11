@@ -1,4 +1,4 @@
-/* Soft Home More Info v1.4.1 | Optional global entity dialogs | No runtime dependencies */
+/* Soft Home More Info v1.5.0 | Optional global entity dialogs | No runtime dependencies */
 (() => {
 'use strict';
 // Generated from assets/devices. Do not edit by hand.
@@ -225,6 +225,7 @@ function validateConfig(config) {
   if (!['light','dark','auto'].includes(c.theme)) throw new Error('theme 必须为 light、dark 或 auto。');
   if (c.accent && !['blue','warm'].includes(c.accent)) throw new Error('accent 必须为 blue 或 warm。');
   if(c.onvif_ptz!=null&&(typeof c.onvif_ptz!=='string'||!Object.hasOwn(ONVIF_PTZ_MODES,c.onvif_ptz)))throw new Error('onvif_ptz 必须为 ContinuousMove、RelativeMove 或 off。');
+  if(c.onvif_ptz_entity!=null&&(typeof c.onvif_ptz_entity!=='string'||!/^camera\.[a-z0-9_]+$/.test(c.onvif_ptz_entity)))throw new Error('onvif_ptz_entity 必须为摄像头实体 ID。');
   if(c.snapshot_limit!=null&&(!Number.isInteger(c.snapshot_limit)||c.snapshot_limit<1||c.snapshot_limit>MAX_SNAPSHOT_LIMIT))throw new Error(`snapshot_limit 必须为 1–${MAX_SNAPSHOT_LIMIT} 的整数。`);
   if(c.washer!=null){
     if(typeof c.washer!=='object'||Array.isArray(c.washer))throw new Error('washer 必须为实体绑定对象。');
@@ -551,6 +552,7 @@ const LIGHT_DEVICES=['wall_light','spotlight','downlight','pendant_light','led_s
 const COVER_DEVICES=['curtain','screen','projector_lift'];
 const ORVIBO_PASSWORD_CARD='orvibo-smart-control-temp-password-card';
 const ONVIF_PTZ_DIRECTIONS={ptz_up:{tilt:'UP'},ptz_down:{tilt:'DOWN'},ptz_left:{pan:'LEFT'},ptz_right:{pan:'RIGHT'}};
+const CAMERA_RESOLUTION_SERVICE='set_camera_stream_resolution';
 const DOOR_EVENT_PLACEHOLDERS=new Set(['','无','none','null','unknown','unavailable']);
 
 function doorEventLabel(item){
@@ -614,18 +616,29 @@ async function resolveOrviboSnapshot(hass,mediaId){
   throw new Error('抓拍图片地址无效。');
 }
 
-function onvifPtzAvailable(hass,c){
-  return c.device==='camera'&&DOMAIN(c.entity)==='camera'&&c.onvif_ptz!=='off'
-    &&hass.entities?.[c.entity]?.platform==='onvif'&&hasService(hass,'onvif','ptz');
+function onvifPtzTarget(hass,c){
+  if(c.device!=='camera'||DOMAIN(c.entity)!=='camera'||c.onvif_ptz==='off'||!hasService(hass,'onvif','ptz'))return '';
+  const target=c.onvif_ptz_entity||c.entity;
+  const entry=Array.isArray(hass.entities)?hass.entities.find(item=>item.entity_id===target):hass.entities?.[target];
+  return DOMAIN(target)==='camera'&&entry?.platform==='onvif'?target:'';
+}
+
+function cameraStreamResolution(hass,c){
+  if(c.device!=='camera'||!hasService(hass,'orvibo_smart_control',CAMERA_RESOLUTION_SERVICE))return null;
+  const attrs=hass.states?.[c.entity]?.attributes,options=attrs?.stream_resolution_options;
+  if(!options||typeof options!=='object'||Array.isArray(options))return null;
+  const choices=Object.entries(options).filter(([,label])=>typeof label==='string'&&label);
+  const value=attrs.stream_resolution;
+  return choices.length>1&&choices.some(([id])=>id===value)?{choices,value}:null;
 }
 
 function deviceView(hass,c,v){
-  const fields={},onvif=onvifPtzAvailable(hass,c);
+  const fields={},onvif=onvifPtzTarget(hass,c);
   for(const [key,definition] of Object.entries(DEVICE_FIELDS[c.device]||{})){
     const entity=c.features?.[key];
     if(!entity){
       if(onvif&&Object.hasOwn(ONVIF_PTZ_DIRECTIONS,key)){
-        fields[key]={...definition,key,entity:c.entity,disabled:!v.online||c.read_only};
+        fields[key]={...definition,key,entity:onvif,disabled:!v.online||c.read_only||!available(hass.states?.[onvif])};
       }
       continue;
     }
@@ -645,14 +658,20 @@ function deviceView(hass,c,v){
 }
 
 // Settings open the HA entity dialog, preserving each integration's real options.
-function deviceCommand(hass,c,key){
+function deviceCommand(hass,c,key,input){
   const entity=c.features?.[key],definition=DEVICE_FIELDS[c.device]?.[key];
   if(c.read_only||hass.connected===false||!available(hass.states?.[c.entity]))throw new Error('当前功能不可操作。');
-  if(!entity&&onvifPtzAvailable(hass,c)&&Object.hasOwn(ONVIF_PTZ_DIRECTIONS,key)){
+  if(key==='camera-resolution'){
+    if(!cameraStreamResolution(hass,c)?.choices.some(([id])=>id===input))throw new Error('当前摄像头不支持此分辨率。');
+    return {domain:'orvibo_smart_control',service:CAMERA_RESOLUTION_SERVICE,data:{resolution:input},target:{entity_id:c.entity}};
+  }
+  const onvif=!entity&&Object.hasOwn(ONVIF_PTZ_DIRECTIONS,key)&&onvifPtzTarget(hass,c);
+  if(onvif){
+    if(!available(hass.states?.[onvif]))throw new Error('云台实体暂不可用。');
     const movement=c.onvif_ptz==='RelativeMove'
       ?{move_mode:'RelativeMove',distance:0.1}
       :{move_mode:'ContinuousMove',distance:0.5,continuous_duration:0.4};
-    return {domain:'onvif',service:'ptz',data:{...ONVIF_PTZ_DIRECTIONS[key],...movement},target:{entity_id:c.entity}};
+    return {domain:'onvif',service:'ptz',data:{...ONVIF_PTZ_DIRECTIONS[key],...movement},target:{entity_id:onvif}};
   }
   if(!entity||!definition)throw new Error('未绑定该设备功能。');
   if(!actionAvailable(hass.states?.[entity]))throw new Error('当前功能不可操作。');
@@ -806,6 +825,7 @@ function deviceLayout(card,v,art,extras,orviboDeviceId){
     const live=card._live&&v.online,liveLabel=live?'暂停实时画面':'播放实时画面';
     const picture=!live&&v.online?devicePicture(hass,c.entity):'',ptz=live?d.groups('ptz'):[];
     const cameraSettings=tiles(d.groups('settings'));
+    const resolution=cameraStreamResolution(hass,c);
     const preview=live?'<div data-stream-host><slot name="camera-stream"></slot></div>':picture?
       `<img data-device-picture src="${E(picture)}" alt="${E(v.name)}预览">`:
       '<span class="media-unavailable">画面暂不可用</span>';
@@ -817,6 +837,7 @@ function deviceLayout(card,v,art,extras,orviboDeviceId){
       </div>
       ${v.online?`<button class="camera-live" data-live aria-label="${liveLabel}" title="${liveLabel}">${icon(live?'pause':'play')}</button>`:''}
     </section>
+      ${resolution?`<label class="camera-resolution">分辨率<select aria-label="分辨率" data-control="camera-resolution" ${!v.online||c.read_only||card._busy.has('camera-resolution')?'disabled':''}>${resolution.choices.map(([id,label])=>`<option value="${E(id)}" ${id===resolution.value?'selected':''}>${E(label)}</option>`).join('')}</select></label>`:''}
       ${ptz.length?`<section class="ptz-section"><div><span class="section-caption">云台控制</span><p class="device-note">点按调整镜头方向</p></div><div class="ptz-pad">${['ptz_up','ptz_left','ptz_home','ptz_right','ptz_down'].filter(key=>f[key]).map(key=>`<button style="grid-area:${key.replace('ptz_','')}" data-feature="${key}" aria-label="${E(f[key].name)}" ${f[key].disabled||card._ptzLocked?'disabled':''}>${icon(f[key].icon.replace('mdi:',''))}</button>`).join('')}</div></section>`:''}
       ${cameraSettings?`<div class="camera-controls">${cameraSettings}</div>`:''}${section('playback','录像回放',d.groups('playback'))}`;
   }
@@ -1153,6 +1174,8 @@ const DEVICE_CSS=`
 .dashboard-card .battery-badge{border-color:transparent;background:transparent}
 .camera-preview{border-radius:16px;box-shadow:none}
 .camera-frame{aspect-ratio:16/9}
+.camera-resolution{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;font-size:13px}
+.camera-resolution select{min-width:0;max-width:100%;min-height:38px;padding:4px 9px;border:1px solid var(--soft-line);border-radius:9px;background:var(--soft-bg);color:inherit;font:inherit}
 .camera-controls{
   margin-top:8px;padding:3px 5px;border:1px solid var(--soft-line);
   background:var(--soft-bg);border-radius:13px;
@@ -1427,16 +1450,17 @@ class SoftHomeCard extends HTMLElement {
     images.forEach(image=>this._snapshotObserver.observe(image.parentElement));
   }
   _syncCameraStream(show){
-    if(!show){
+    const state=this._hass?.states?.[this._config?.entity],resolution=state?.attributes?.stream_resolution;
+    if(!show||resolution!==this._streamResolution){
       this._streamElement?.remove();
       this._streamElement=null;
-      return;
     }
-    if(this._streamElement)return;
+    if(!show||this._streamElement)return;
     const stream=document.createElement('ha-camera-stream');
-    Object.assign(stream,{slot:'camera-stream',hass:this._hass,stateObj:this._hass.states?.[this._config.entity],controls:true,muted:true});
+    Object.assign(stream,{slot:'camera-stream',hass:this._hass,stateObj:state,controls:true,muted:true});
     // Keep the player connected when a control or readout rebuilds the shadow DOM.
     this._streamElement=stream;
+    this._streamResolution=resolution;
     this.append(stream);
   }
   _updateOrviboLockAccess(){
@@ -1604,7 +1628,8 @@ class SoftHomeCard extends HTMLElement {
     const orviboDeviceId=!c.read_only&&!c.features?.temporary_code&&!c.features?.authorizations?orviboLockDevice(this._hass,c,v,'list_temp_passwords'):'';
     this._syncSnapshotArchive(c,v);
     const archive=this._snapshotArchive;
-    const renderKey=JSON.stringify([v,w,c,Object.values(c.features||{}).map(id=>this._hass.states?.[id]),this._hass.states?.[c.entity],onvifPtzAvailable(this._hass,c),orviboDeviceId,archive?.key,archive?.loading,archive?.items,archive?.error,this._history,this._historyOpen,this._live,this._ptzLocked,[...this._busy],this._error,dark]);if(renderKey===this._lastRender)return;this._lastRender=renderKey;
+    const onvif=onvifPtzTarget(this._hass,c),resolution=cameraStreamResolution(this._hass,c);
+    const renderKey=JSON.stringify([v,w,c,Object.values(c.features||{}).map(id=>this._hass.states?.[id]),this._hass.states?.[c.entity],onvif,this._hass.states?.[onvif]?.state,resolution,orviboDeviceId,archive?.key,archive?.loading,archive?.items,archive?.error,this._history,this._historyOpen,this._live,this._ptzLocked,[...this._busy],this._error,dark]);if(renderKey===this._lastRender)return;this._lastRender=renderKey;
     const focused=this.shadowRoot.activeElement;
     const focusKind=focused?.hasAttribute('data-control')?'control':'command',focusKey=focused?.dataset?.[focusKind];
     const focusIndex=focusKey?[...this.shadowRoot.querySelectorAll(`[data-${focusKind}]`)].filter(el=>el.dataset[focusKind]===focusKey).indexOf(focused):-1;
@@ -1654,7 +1679,8 @@ class SoftHomeCard extends HTMLElement {
     if(control)input.style.setProperty('--range-progress',this._rangeProgress(control,input.valueAsNumber)+'%');
     input.setAttribute('aria-valuetext',`${input.value} ${control?.unit||''}`);
   }
-  _change(event){const input=event.target,id=input.dataset.control;if(!id)return;this._interaction=false;this._execute(id,()=>commandFor(this._hass,this._config,id,input.value));}
+  _change(event){const input=event.target,id=input.dataset.control;if(!id)return;this._interaction=false;
+    this._execute(id,()=>id==='camera-resolution'?deviceCommand(this._hass,this._config,id,input.value):commandFor(this._hass,this._config,id,input.value));}
   _click(event){const button=event.target.closest('button');if(!button||button.disabled)return;
     if(button.hasAttribute('data-history')){this._historyOpen=!this._historyOpen;if(this._historyOpen&&!this._history)this._loadHistory();this._lastRender='';this._schedule();return;}
     if(button.hasAttribute('data-history-refresh')){this._historyOpen=true;this._loadHistory();return;}
@@ -1937,6 +1963,7 @@ const MORE_INFO_PANEL_CSS = `
 :host{display:block;--accent:var(--soft-blue)}
 ha-card{border:0!important;border-radius:0!important;padding:0!important;background:transparent!important;box-shadow:none!important;overflow:visible}
 .header{display:none!important}
+:host([native-camera]) .camera-preview{display:none}
 .availability-note,.device-alert{margin:0 0 10px}
 .device-overview,.fridge-overview,.washer-overview,.cover-overview,.camera-preview,.generic-overview,.lock-overview,.sensor-overview{margin-top:0}
 .device-overview,.cover-overview,.generic-overview {
@@ -2061,8 +2088,9 @@ class SoftHomeEntityPanel extends SoftHomeCard {
     return super._execute(key,this._config?.lock_kind==='child'?()=>moreInfoCommand(this._hass,this._config,key):makeCommand);
   }
   _click(event){
-    if(!this._live&&customElements.get('ha-camera-stream')&&event.target.closest('button[data-live]')){
-      this.dispatchEvent(new Event('soft-home-camera-preview',{bubbles:true,composed:true}));
+    if(event.target.closest('button[data-live]')&&!customElements.get('ha-camera-stream')){
+      this.dispatchEvent(new Event('soft-home-camera-fallback',{bubbles:true,composed:true}));
+      return;
     }
     super._click(event);
   }
@@ -2128,12 +2156,14 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     this._attributes=this.shadowRoot.querySelector('.entity-attributes');
     this._extras=document.createElement('div');this._extras.className='extras';
     this._nativeSection.addEventListener('toggle',()=>this._refreshNativeControls());
-    this.addEventListener('soft-home-camera-preview',()=>{
-      this._nativeSection.open=false;this._refreshNativeControls();
+    this.addEventListener('soft-home-camera-fallback',()=>{
+      if(!moreInfoHasNativeControls(this._hass,this._params.config))return;
+      this._nativeSection.open=true;this._refreshNativeControls();
     });
     for(const name of [combinedHistory,...separateHistory,nativeControls,nativeStateControl]){
       customElements.whenDefined(name).then(()=>{this._refreshHistory();this._refreshNativeControls();});
     }
+    customElements.whenDefined('ha-camera-stream').then(()=>this._refreshNativeControls());
     this.shadowRoot.querySelector('.close').onclick=()=>this.closeDialog();
     this.shadowRoot.querySelector('.back').onclick=()=>{
       const previous=this._previousDetails.pop();
@@ -2189,8 +2219,8 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     (this._extras.slot?this._panel:panelHost).append(this._extras);
     const {config,entityId,rich,view}=params,hass=this._hass;
     const pinLock=DOMAIN(entityId)==='lock'&&!!hass?.states?.[entityId]?.attributes?.code_format;
-    this._nativeSection.open=controlsOpen??(view==='info'&&moreInfoHasNativeControls(hass,config)&&
-      (pinLock||!rich&&!buildView(hass,config).caps.controls.length));
+    this._nativeSection.open=DOMAIN(entityId)!=='camera'&&(controlsOpen??(view==='info'&&moreInfoHasNativeControls(hass,config)&&
+      (pinLock||!rich&&!buildView(hass,config).caps.controls.length)));
     this._attributes.open=params.view==='details';
     this.shadowRoot.querySelector('.back').hidden=!this._previousDetails.length;
     this.shadowRoot.querySelector('.content').scrollTop=0;
@@ -2268,8 +2298,15 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     const params=this._params,hass=this._hass;
     if(!params||!hass)return;
     const {config,entityId}=params,host=this._nativeHost;
-    this._nativeSection.hidden=!moreInfoHasNativeControls(hass,config);
+    const inlineCamera=params.rich&&DOMAIN(entityId)==='camera';
+    // The native fallback loads HA's player lazily. Hand playback back once ready.
+    if(inlineCamera&&this._nativeSection.open&&customElements.get('ha-camera-stream')){
+      this._nativeSection.open=false;
+      this._panel._live=true;this._panel._schedule();
+    }
+    this._nativeSection.hidden=!moreInfoHasNativeControls(hass,config)||(inlineCamera&&!this._nativeSection.open);
     if(this._nativeSection.hidden||!this._nativeSection.open){
+      this._panel.removeAttribute('native-camera');
       host.replaceChildren();this._nativeComponent=null;return;
     }
     const tag=moreInfoIsText(entityId)?nativeStateControl:nativeControls;
@@ -2281,9 +2318,7 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     if(tag===nativeStateControl)props.inDialog=true;
     else props.entry=this._nativeEntry;
     if(!this._nativeComponent){
-      if(DOMAIN(entityId)==='camera'&&this._panel._live){
-        this._panel._live=false;this._panel._schedule();
-      }
+      if(inlineCamera)this._panel.setAttribute('native-camera','');
       const component=document.createElement(tag);
       Object.assign(component,props);
       this._nativeComponent=component;host.replaceChildren(component);

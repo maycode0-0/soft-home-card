@@ -154,6 +154,8 @@ export const DEVICE_CSS=`
 .dashboard-card .battery-badge{border-color:transparent;background:transparent}
 .camera-preview{border-radius:16px;box-shadow:none}
 .camera-frame{aspect-ratio:16/9}
+.camera-resolution{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;font-size:13px}
+.camera-resolution select{min-width:0;max-width:100%;min-height:38px;padding:4px 9px;border:1px solid var(--soft-line);border-radius:9px;background:var(--soft-bg);color:inherit;font:inherit}
 .camera-controls{
   margin-top:8px;padding:3px 5px;border:1px solid var(--soft-line);
   background:var(--soft-bg);border-radius:13px;

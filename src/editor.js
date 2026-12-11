@@ -53,7 +53,8 @@ export class SoftHomeCardEditor extends HTMLElement {
     if(scope&&!groups.some(g=>g.key===scope.key))groups.unshift(scope);
     const devices=groups.map(g=>({value:g.key,label:g.label,description:[g.manufacturer,g.model,`${g.entityIds.length} 个实体`,g.deviceId||g.key].filter(Boolean).join(' · '),search:g.texts.join(' ')}));
     const cameraOptions=c.device==='camera'?
-      `<label>ONVIF 云台模式<select data-field="onvif_ptz">${Object.entries(ONVIF_PTZ_MODES).map(([mode,label])=>`<option value="${mode}" ${(c.onvif_ptz||'ContinuousMove')===mode?'selected':''}>${label}</option>`).join('')}</select></label><p>ONVIF 摄像头可直接使用方向键。已有按钮 / 脚本优先用于对应方向。回放日期与时间在绑定实体的原生详情中设置。</p>`:'';
+      `${picker('onvif_ptz_entity','独立 ONVIF 云台（可选）',c.onvif_ptz_entity,entityOptions(data,c,'onvif_ptz_entity'),!scope,'未找到 ONVIF 摄像头')}
+      <label>ONVIF 云台模式<select data-field="onvif_ptz">${Object.entries(ONVIF_PTZ_MODES).map(([mode,label])=>`<option value="${mode}" ${(c.onvif_ptz||'ContinuousMove')===mode?'selected':''}>${label}</option>`).join('')}</select></label><p>画面与云台由不同集成提供时，选择同一台摄像头的 ONVIF 实体。已有方向按钮或脚本优先执行。</p>`:'';
     this.shadowRoot.innerHTML=`<style>${EDITOR_CSS}</style><div class="form">
       <label class="full">设备类型<select data-field="device">${Object.entries(DEVICES).map(([key,[name]])=>`<option value="${key}" ${c.device===key?'selected':''}>${name}</option>`).join('')}</select></label>
       ${picker('_scope',`选择具体${DEVICES[c.device]?.[0]||'设备'}`,scope?.key,devices,false,'未找到匹配设备，可勾选下方「搜索全部设备」手动选择')}

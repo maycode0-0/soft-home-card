@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateConfig, buildView, commandFor, capabilities } from '../src/model.js';
-import { deviceView, deviceCommand, devicePicture } from '../src/devices.js';
+import { cameraStreamResolution, deviceView, deviceCommand, devicePicture } from '../src/devices.js';
 import { detectDeviceBindings } from '../src/device-fields.js';
 import { selectDeviceScope, entityOptions, clearEntityBindings } from '../src/editor-model.js';
 import { createMock, DEMO_CONFIGS, state } from '../demo/mock.js';
@@ -96,6 +96,15 @@ test('ONVIF PTZ targets only the configured camera and preserves explicit contro
   const manual={...c,features:{ptz_left:'button.camera_ptz_left'}};
   assert.deepEqual(deviceCommand(h,manual,'ptz_left'),{domain:'button',service:'press',data:{},target:{entity_id:'button.camera_ptz_left'}});
   assert.deepEqual(ptz({...manual,onvif_ptz:'off'}).map(f=>f.key),['ptz_left']);
+  const linked=validateConfig({...c,entity:'camera.orvibo',onvif_ptz_entity:c.entity});
+  h.states[linked.entity]=state(linked.entity,'idle',{});
+  h.entities[linked.entity]={entity_id:linked.entity,platform:'orvibo_smart_control'};
+  assert.deepEqual(ptz({...linked,onvif_ptz_entity:undefined}),[]);
+  assert.equal(deviceCommand(h,linked,'ptz_left').target.entity_id,c.entity);
+  h.states[c.entity].state='unavailable';
+  assert.ok(ptz(linked).every(f=>f.disabled));
+  assert.throws(()=>deviceCommand(h,linked,'ptz_up'));
+  h.states[c.entity].state='idle';
   const readOnly={...c,read_only:true};
   assert.ok(ptz(readOnly).every(f=>f.disabled));
   assert.throws(()=>deviceCommand(h,readOnly,'ptz_up'));
@@ -117,6 +126,45 @@ test('camera pictures accept HA proxies and reject executable or data URLs',()=>
   const h=createMock(),id='camera.balcony';
   for(const url of ['javascript:alert(1)','data:image/svg+xml,hi','//other.example/test']){h.states[id].attributes.entity_picture=url;assert.equal(devicePicture(h,id),'');}
   h.states[id].attributes.entity_picture='/api/camera_proxy/camera.balcony';assert.equal(devicePicture(h,id),'/api/camera_proxy/camera.balcony');
+});
+
+test('camera resolution uses reported options and rechecks the target, service and availability',()=>{
+  const h=createMock(),c=validateConfig({device:'camera',entity:'camera.balcony'});
+  const attrs=h.states[c.entity].attributes;
+  const options={integration:'跟随集成设置',100:'标清 · 640×360',101:'高清 · 1920×1080'};
+  Object.assign(attrs,{stream_resolution:'integration',stream_resolution_options:options});
+  assert.equal(cameraStreamResolution(h,c),null);
+  h.services.orvibo_smart_control={set_camera_stream_resolution:{}};
+  assert.deepEqual(cameraStreamResolution(h,c),{choices:Object.entries(options),value:'integration'});
+  for(const resolution of ['integration','100','101'])assert.deepEqual(deviceCommand(h,c,'camera-resolution',resolution),{
+    domain:'orvibo_smart_control',service:'set_camera_stream_resolution',data:{resolution},target:{entity_id:c.entity},
+  });
+  for(const input of ['4k','102',undefined])assert.throws(()=>deviceCommand(h,c,'camera-resolution',input));
+  assert.throws(()=>deviceCommand(h,{...c,read_only:true},'camera-resolution','100'));
+  h.connected=false;assert.throws(()=>deviceCommand(h,c,'camera-resolution','100'));h.connected=true;
+  h.states[c.entity].state='unavailable';assert.throws(()=>deviceCommand(h,c,'camera-resolution','100'));
+  h.states[c.entity].state='idle';
+  for(const invalid of [undefined,[],{integration:'跟随集成设置'},{100:'标清'},{integration:42,100:'标清'}]){
+    attrs.stream_resolution_options=invalid;
+    assert.equal(cameraStreamResolution(h,c),null);
+    assert.throws(()=>deviceCommand(h,c,'camera-resolution','100'));
+  }
+  attrs.stream_resolution_options=options;
+  delete h.services.orvibo_smart_control.set_camera_stream_resolution;
+  assert.throws(()=>deviceCommand(h,c,'camera-resolution','100'));
+});
+
+test('a separate ONVIF target can be picked outside the camera device and clears with its bindings',()=>{
+  const h=createMock(),c=validateConfig({device:'camera',entity:'camera.balcony',device_id:'demo_camera',onvif_ptz_entity:'camera.onvif_balcony'});
+  h.states[c.onvif_ptz_entity]=state(c.onvif_ptz_entity,'idle',{friendly_name:'露台 ONVIF'});
+  h.entities[c.onvif_ptz_entity]={entity_id:c.onvif_ptz_entity,device_id:'separate_onvif_device',platform:'onvif'};
+  assert.deepEqual(entityOptions(h,c,'onvif_ptz_entity').map(item=>item.value),[c.onvif_ptz_entity]);
+  h.entities=Object.values(h.entities);
+  assert.deepEqual(entityOptions(h,c,'onvif_ptz_entity').map(item=>item.value),[c.onvif_ptz_entity]);
+  h.services.onvif={ptz:{}};
+  assert.equal(deviceCommand(h,c,'ptz_right').target.entity_id,c.onvif_ptz_entity);
+  assert.equal(clearEntityBindings(c).onvif_ptz_entity,undefined);
+  for(const onvif_ptz_entity of ['',true,'sensor.bad','camera.bad id'])assert.throws(()=>validateConfig({...c,onvif_ptz_entity}));
 });
 
 test('never-pressed HA buttons remain usable while unavailable buttons stay disabled',()=>{

@@ -4,7 +4,7 @@ import { CARD_CSS } from './styles.js';
 import { washerView, washerCommand } from './washer.js';
 import { WASHER_CSS } from './washer-styles.js';
 import { deviceLayout, formatDeviceTime } from './device-layouts.js';
-import { deviceCommand, doorEventLabel, onvifPtzAvailable, orviboLockDevice, orviboLockScope, orviboSnapshotRecords, resolveOrviboSnapshot, ORVIBO_PASSWORD_CARD } from './devices.js';
+import { cameraStreamResolution, deviceCommand, doorEventLabel, onvifPtzTarget, orviboLockDevice, orviboLockScope, orviboSnapshotRecords, resolveOrviboSnapshot, ORVIBO_PASSWORD_CARD } from './devices.js';
 import { DEVICE_CSS } from './device-styles.js';
 import { deviceMotion } from './motion.js';
 import { COMPACT_CSS } from './compact-styles.js';
@@ -183,16 +183,17 @@ export class SoftHomeCard extends HTMLElement {
     images.forEach(image=>this._snapshotObserver.observe(image.parentElement));
   }
   _syncCameraStream(show){
-    if(!show){
+    const state=this._hass?.states?.[this._config?.entity],resolution=state?.attributes?.stream_resolution;
+    if(!show||resolution!==this._streamResolution){
       this._streamElement?.remove();
       this._streamElement=null;
-      return;
     }
-    if(this._streamElement)return;
+    if(!show||this._streamElement)return;
     const stream=document.createElement('ha-camera-stream');
-    Object.assign(stream,{slot:'camera-stream',hass:this._hass,stateObj:this._hass.states?.[this._config.entity],controls:true,muted:true});
+    Object.assign(stream,{slot:'camera-stream',hass:this._hass,stateObj:state,controls:true,muted:true});
     // Keep the player connected when a control or readout rebuilds the shadow DOM.
     this._streamElement=stream;
+    this._streamResolution=resolution;
     this.append(stream);
   }
   _updateOrviboLockAccess(){
@@ -360,7 +361,8 @@ export class SoftHomeCard extends HTMLElement {
     const orviboDeviceId=!c.read_only&&!c.features?.temporary_code&&!c.features?.authorizations?orviboLockDevice(this._hass,c,v,'list_temp_passwords'):'';
     this._syncSnapshotArchive(c,v);
     const archive=this._snapshotArchive;
-    const renderKey=JSON.stringify([v,w,c,Object.values(c.features||{}).map(id=>this._hass.states?.[id]),this._hass.states?.[c.entity],onvifPtzAvailable(this._hass,c),orviboDeviceId,archive?.key,archive?.loading,archive?.items,archive?.error,this._history,this._historyOpen,this._live,this._ptzLocked,[...this._busy],this._error,dark]);if(renderKey===this._lastRender)return;this._lastRender=renderKey;
+    const onvif=onvifPtzTarget(this._hass,c),resolution=cameraStreamResolution(this._hass,c);
+    const renderKey=JSON.stringify([v,w,c,Object.values(c.features||{}).map(id=>this._hass.states?.[id]),this._hass.states?.[c.entity],onvif,this._hass.states?.[onvif]?.state,resolution,orviboDeviceId,archive?.key,archive?.loading,archive?.items,archive?.error,this._history,this._historyOpen,this._live,this._ptzLocked,[...this._busy],this._error,dark]);if(renderKey===this._lastRender)return;this._lastRender=renderKey;
     const focused=this.shadowRoot.activeElement;
     const focusKind=focused?.hasAttribute('data-control')?'control':'command',focusKey=focused?.dataset?.[focusKind];
     const focusIndex=focusKey?[...this.shadowRoot.querySelectorAll(`[data-${focusKind}]`)].filter(el=>el.dataset[focusKind]===focusKey).indexOf(focused):-1;
@@ -410,7 +412,8 @@ export class SoftHomeCard extends HTMLElement {
     if(control)input.style.setProperty('--range-progress',this._rangeProgress(control,input.valueAsNumber)+'%');
     input.setAttribute('aria-valuetext',`${input.value} ${control?.unit||''}`);
   }
-  _change(event){const input=event.target,id=input.dataset.control;if(!id)return;this._interaction=false;this._execute(id,()=>commandFor(this._hass,this._config,id,input.value));}
+  _change(event){const input=event.target,id=input.dataset.control;if(!id)return;this._interaction=false;
+    this._execute(id,()=>id==='camera-resolution'?deviceCommand(this._hass,this._config,id,input.value):commandFor(this._hass,this._config,id,input.value));}
   _click(event){const button=event.target.closest('button');if(!button||button.disabled)return;
     if(button.hasAttribute('data-history')){this._historyOpen=!this._historyOpen;if(this._historyOpen&&!this._history)this._loadHistory();this._lastRender='';this._schedule();return;}
     if(button.hasAttribute('data-history-refresh')){this._historyOpen=true;this._loadHistory();return;}

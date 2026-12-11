@@ -24,8 +24,9 @@ class SoftHomeEntityPanel extends SoftHomeCard {
     return super._execute(key,this._config?.lock_kind==='child'?()=>moreInfoCommand(this._hass,this._config,key):makeCommand);
   }
   _click(event){
-    if(!this._live&&customElements.get('ha-camera-stream')&&event.target.closest('button[data-live]')){
-      this.dispatchEvent(new Event('soft-home-camera-preview',{bubbles:true,composed:true}));
+    if(event.target.closest('button[data-live]')&&!customElements.get('ha-camera-stream')){
+      this.dispatchEvent(new Event('soft-home-camera-fallback',{bubbles:true,composed:true}));
+      return;
     }
     super._click(event);
   }
@@ -91,12 +92,14 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     this._attributes=this.shadowRoot.querySelector('.entity-attributes');
     this._extras=document.createElement('div');this._extras.className='extras';
     this._nativeSection.addEventListener('toggle',()=>this._refreshNativeControls());
-    this.addEventListener('soft-home-camera-preview',()=>{
-      this._nativeSection.open=false;this._refreshNativeControls();
+    this.addEventListener('soft-home-camera-fallback',()=>{
+      if(!moreInfoHasNativeControls(this._hass,this._params.config))return;
+      this._nativeSection.open=true;this._refreshNativeControls();
     });
     for(const name of [combinedHistory,...separateHistory,nativeControls,nativeStateControl]){
       customElements.whenDefined(name).then(()=>{this._refreshHistory();this._refreshNativeControls();});
     }
+    customElements.whenDefined('ha-camera-stream').then(()=>this._refreshNativeControls());
     this.shadowRoot.querySelector('.close').onclick=()=>this.closeDialog();
     this.shadowRoot.querySelector('.back').onclick=()=>{
       const previous=this._previousDetails.pop();
@@ -152,8 +155,8 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     (this._extras.slot?this._panel:panelHost).append(this._extras);
     const {config,entityId,rich,view}=params,hass=this._hass;
     const pinLock=DOMAIN(entityId)==='lock'&&!!hass?.states?.[entityId]?.attributes?.code_format;
-    this._nativeSection.open=controlsOpen??(view==='info'&&moreInfoHasNativeControls(hass,config)&&
-      (pinLock||!rich&&!buildView(hass,config).caps.controls.length));
+    this._nativeSection.open=DOMAIN(entityId)!=='camera'&&(controlsOpen??(view==='info'&&moreInfoHasNativeControls(hass,config)&&
+      (pinLock||!rich&&!buildView(hass,config).caps.controls.length)));
     this._attributes.open=params.view==='details';
     this.shadowRoot.querySelector('.back').hidden=!this._previousDetails.length;
     this.shadowRoot.querySelector('.content').scrollTop=0;
@@ -231,8 +234,15 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     const params=this._params,hass=this._hass;
     if(!params||!hass)return;
     const {config,entityId}=params,host=this._nativeHost;
-    this._nativeSection.hidden=!moreInfoHasNativeControls(hass,config);
+    const inlineCamera=params.rich&&DOMAIN(entityId)==='camera';
+    // The native fallback loads HA's player lazily. Hand playback back once ready.
+    if(inlineCamera&&this._nativeSection.open&&customElements.get('ha-camera-stream')){
+      this._nativeSection.open=false;
+      this._panel._live=true;this._panel._schedule();
+    }
+    this._nativeSection.hidden=!moreInfoHasNativeControls(hass,config)||(inlineCamera&&!this._nativeSection.open);
     if(this._nativeSection.hidden||!this._nativeSection.open){
+      this._panel.removeAttribute('native-camera');
       host.replaceChildren();this._nativeComponent=null;return;
     }
     const tag=moreInfoIsText(entityId)?nativeStateControl:nativeControls;
@@ -244,9 +254,7 @@ class SoftHomeMoreInfoDialog extends HTMLElement {
     if(tag===nativeStateControl)props.inDialog=true;
     else props.entry=this._nativeEntry;
     if(!this._nativeComponent){
-      if(DOMAIN(entityId)==='camera'&&this._panel._live){
-        this._panel._live=false;this._panel._schedule();
-      }
+      if(inlineCamera)this._panel.setAttribute('native-camera','');
       const component=document.createElement(tag);
       Object.assign(component,props);
       this._nativeComponent=component;host.replaceChildren(component);

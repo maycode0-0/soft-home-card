@@ -87,6 +87,7 @@ export const MORE_INFO_PANEL_CSS = `
 :host{display:block;--accent:var(--soft-blue)}
 ha-card{border:0!important;border-radius:0!important;padding:0!important;background:transparent!important;box-shadow:none!important;overflow:visible}
 .header{display:none!important}
+:host([native-camera]) .camera-preview{display:none}
 .availability-note,.device-alert{margin:0 0 10px}
 .device-overview,.fridge-overview,.washer-overview,.cover-overview,.camera-preview,.generic-overview,.lock-overview,.sensor-overview{margin-top:0}
 .device-overview,.cover-overview,.generic-overview {
