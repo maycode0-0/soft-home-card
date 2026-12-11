@@ -36,7 +36,7 @@ export class SoftHomeCard extends HTMLElement {
       }
     },true);
   }
-  setConfig(config){const next=validateConfig(config);if(next.device!==this._config?.device||next.entity!==this._config?.entity||next.features?.event!==this._config?.features?.event){this._history=null;this._historyOpen=false;this._lastDoorEvent=null;this._live=false;this._syncCameraStream(false);}this._config=next;this._lastRender='';this._error='';this._interaction=false;this._schedule();}
+  setConfig(config){const next=validateConfig(config);if(next.device!==this._config?.device||next.entity!==this._config?.entity||next.features?.event!==this._config?.features?.event){this._cameraSettings?.close();this._history=null;this._historyOpen=false;this._lastDoorEvent=null;this._live=false;this._syncCameraStream(false);}this._config=next;this._lastRender='';this._error='';this._interaction=false;this._schedule();}
   set hass(hass){this._hass=hass;if(this._streamElement)Object.assign(this._streamElement,{hass,stateObj:hass.states?.[this._config?.entity]});this._updateOrviboLockAccess();this._schedule();}
   get hass(){return this._hass;}
   get _ptzLocked(){return this._ptzCoolingDown||this._busy.has('camera-ptz');}
@@ -45,7 +45,7 @@ export class SoftHomeCard extends HTMLElement {
     if(globalThis.IntersectionObserver){this._motionObserver=new IntersectionObserver(([entry])=>{this._motionVisible=entry.isIntersecting;this._motionVisibility();},{rootMargin:'60px'});this._motionObserver.observe(this);}
     document.addEventListener('visibilitychange',this._motionVisibility);this._motionVisibility();this._schedule();
   }
-  disconnectedCallback(){this._snapshotDialog?.close();this._snapshotObserver?.disconnect();this._snapshotArchive=null;cancelAnimationFrame(this._raf);this._raf=0;this._interaction=false;this._motionObserver?.disconnect();document.removeEventListener('visibilitychange',this._motionVisibility);}
+  disconnectedCallback(){this._cameraSettings?.close();this._snapshotDialog?.close();this._snapshotObserver?.disconnect();this._snapshotArchive=null;cancelAnimationFrame(this._raf);this._raf=0;this._interaction=false;this._motionObserver?.disconnect();document.removeEventListener('visibilitychange',this._motionVisibility);}
   getCardSize(){return this._config?.compact?7:this._config?.show_stats===false?9:11;}
   getGridOptions(){return {columns:12,rows:'auto',min_columns:6};}
   static getConfigElement(){return document.createElement('soft-home-card-editor');}
@@ -195,6 +195,50 @@ export class SoftHomeCard extends HTMLElement {
     this._streamElement=stream;
     this._streamResolution=resolution;
     this.append(stream);
+  }
+  _openCameraSettings(){
+    if(this._cameraSettings?.open)return;
+    const request=new CustomEvent('soft-home-camera-settings',{
+      detail:{entityId:this._config.entity},bubbles:true,composed:true,cancelable:true,
+    });
+    // The optional full details add-on takes over when it can show this camera.
+    if(!this.dispatchEvent(request))return;
+    if(typeof globalThis.HTMLDialogElement?.prototype.showModal!=='function')return this._info();
+    const dialog=document.createElement('dialog');
+    dialog.className='camera-settings-dialog';
+    dialog.setAttribute('aria-labelledby','camera-settings-title');
+    dialog.innerHTML=`<header><h2 id="camera-settings-title">摄像头设置</h2><button type="button" class="icon-button" aria-label="关闭摄像头设置">×</button></header>
+      <label class="camera-resolution">分辨率<select data-control="camera-resolution"></select></label>
+      <p role="status" hidden>正在切换分辨率…</p><p class="error" role="alert" hidden></p>
+      <button type="button" class="camera-entity-details">查看录像与设备详情</button>`;
+    dialog.querySelector('header button').onclick=()=>dialog.close();
+    dialog.querySelector('.camera-entity-details').onclick=()=>{dialog.close();this._info();};
+    dialog.addEventListener('close',()=>{
+      dialog.remove();
+      if(this._cameraSettings!==dialog)return;
+      this._cameraSettings=null;
+      this._interaction=false;
+      this._schedule();
+    },{once:true});
+    this._cameraSettings=dialog;
+    this.shadowRoot.append(dialog);
+    this._refreshCameraSettings(buildView(this._hass,this._config));
+    dialog.showModal();
+  }
+  _refreshCameraSettings(view){
+    const dialog=this._cameraSettings,select=dialog.querySelector('select');
+    const resolution=cameraStreamResolution(this._hass,this._config),choices=resolution?.choices||[];
+    if(select.options.length!==choices.length||choices.some(([value,label],i)=>select.options[i].value!==value||select.options[i].text!==label)){
+      select.replaceChildren(...choices.map(([value,label])=>new Option(label,value)));
+    }
+    select.value=resolution?.value||'';
+    const switching=this._busy.has('camera-resolution');
+    select.disabled=!resolution||!view.online||this._config.read_only||switching;
+    dialog.querySelector('[role="status"]').hidden=!switching;
+    const error=dialog.querySelector('[role="alert"]');
+    error.textContent=this._error;
+    error.hidden=!this._error;
+    this._syncCameraStream(view.online&&!!this.shadowRoot.querySelector('slot[name="camera-stream"]'));
   }
   _updateOrviboLockAccess(){
     const access=this._orviboAccess,hass=this._hass;
@@ -351,6 +395,7 @@ export class SoftHomeCard extends HTMLElement {
       this._lastRender='';return;
     }
     const v=buildView(this._hass,c);
+    if(this._cameraSettings?.open){this._refreshCameraSettings(v);return;}
     if(c.device==='door_lock'&&c.features?.event&&v.online){
       const event=this._hass.states?.[c.features.event];
       if(doorEventLabel(event))this._lastDoorEvent=event;
@@ -420,6 +465,7 @@ export class SoftHomeCard extends HTMLElement {
     if(button.hasAttribute('data-live')){if(!customElements.get('ha-camera-stream'))return this._info();this._live=!this._live;this._lastRender='';this._schedule();return;}
     if(button.hasAttribute('data-snapshot')||button.hasAttribute('data-archive-snapshot'))return this._showSnapshot(button);
     if(button.hasAttribute('data-snapshot-refresh')){if(this._snapshotArchive&&!this._snapshotArchive.loading)this._loadSnapshotArchive(this._snapshotArchive);return;}
+    if(button.hasAttribute('data-device-info')&&!this._detailLayout&&cameraStreamResolution(this._hass,this._config))return this._openCameraSettings();
     if(button.hasAttribute('data-info'))return this._info(button.dataset.info||undefined);
     if(button.dataset.washer)return this._execute('washer-'+button.dataset.washer,()=>washerCommand(this._hass,this._config,button.dataset.washer));
     if(button.dataset.feature){

@@ -541,6 +541,50 @@ try{
     assert.equal(await preview.locator('.status').innerText(),'待机');
     assert.equal(await page.evaluate(()=>originalCameraPlayer.disconnections),1);
   });
+  await check('camera resolution opens under the gear with the standalone card',async()=>{
+    const camera=page.locator('soft-home-card').nth(22),entityId='camera.balcony';
+    await evaluate(()=>{
+      const id='camera.balcony',original=mock.states[id],callService=mock.callService,orvibo=mock.services.orvibo_smart_control;
+      window.restoreCameraResolution=()=>{
+        mock.states[id]=original;mock.callService=callService;mock.services.orvibo_smart_control=orvibo;
+        mock.notify();
+      };
+      mock.services.orvibo_smart_control={set_camera_stream_resolution:{}};
+      mock.states[id]={...original,attributes:{...original.attributes,
+        stream_resolution:'integration',stream_resolution_options:{integration:'跟随集成设置',100:'标清 · 640×360'}}};
+      mock.callService=async (...args)=>{
+        await callService(...args);
+        const state=mock.states[id];
+        mock.states[id]={...state,attributes:{...state.attributes,stream_resolution:args[2].resolution}};
+        mock.notify();
+      };
+      mock.notify();
+    });
+    const gear=camera.locator('.header').getByRole('button',{name:'查看录像与设备详情'});
+    const settings=camera.getByRole('dialog',{name:'摄像头设置'});
+    const resolution=settings.getByLabel('分辨率');
+    assert.equal(await camera.getByLabel('分辨率').count(),0);
+    await camera.getByRole('button',{name:'播放实时画面'}).click();
+    const stream=camera.locator('ha-camera-stream');
+    await stream.evaluate(el=>{window.standaloneCameraPlayer=el;});
+    await gear.click();
+    assert.equal(await resolution.inputValue(),'integration');
+    await resolution.selectOption('100');
+    await page.waitForFunction(()=>standaloneCameraPlayer.disconnections===1);
+    assert.equal(await settings.isVisible(),true);
+    assert.equal(await resolution.inputValue(),'100');
+    assert.deepEqual(await page.evaluate(()=>mock.calls.at(-1)),{
+      domain:'orvibo_smart_control',service:'set_camera_stream_resolution',data:{resolution:'100'},target:{entity_id:entityId},
+    });
+    await settings.getByRole('button',{name:'查看录像与设备详情'}).click();
+    await settings.waitFor({state:'detached'});
+    assert.equal(await page.evaluate(()=>lastMoreInfo),entityId);
+    assert.equal(await camera.getByLabel('分辨率').count(),0);
+    await camera.getByRole('button',{name:'暂停实时画面'}).focus();
+    await page.keyboard.press('Enter');
+    await stream.waitFor({state:'detached'});
+    await evaluate(()=>window.restoreCameraResolution());
+  });
   await check('ONVIF movement keeps the card size and player stable and suppresses rapid commands',async()=>{
     const camera=page.locator('soft-home-card').nth(22);
     const stream=camera.locator('ha-camera-stream');

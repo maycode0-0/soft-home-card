@@ -144,18 +144,32 @@ try{
     assert.equal(await dialog.getByText('123456',{exact:true}).count(),0);
     await close();
   });
-  await check('camera shows one preview, switches resolution, preserves playback during PTZ and opens related details',async()=>{
+  await check('loading the add-on first leaves registration to the dashboard card',async()=>{
+    const registrations=()=>page.evaluate(()=>['soft-home-card','soft-home-card-editor','soft-home-picker'].map(tag=>!!customElements.get(tag)));
+    assert.deepEqual(await registrations(),[false,false,false]);
+    await page.addScriptTag({url:'/dist/soft-home-card.js'});
+    assert.deepEqual(await registrations(),[true,true,true]);
+  });
+  await check('the camera gear opens one preview, switches resolution, preserves playback during PTZ and opens related details',async()=>{
     const entityId='camera.balcony';
     await page.evaluate(id=>{
-      const {mock}=moreInfoDemo;
+      const {mock,root}=moreInfoDemo;
       mock.states[id]={...mock.states[id],state:'idle',attributes:{...mock.states[id].attributes,
         stream_resolution:'integration',stream_resolution_options:{integration:'跟随集成设置',100:'标清 · 640×360',101:'高清 · 1920×1080'}}};
       mock.services.orvibo_smart_control={...mock.services.orvibo_smart_control,set_camera_stream_resolution:{}};
       window.softHomeMoreInfoConfig={entities:{[id]:{features:{ptz_left:'button.camera_ptz_left',playback_date:'date.camera_playback_date'}}}};
       mock.notify();
+      const card=document.createElement('soft-home-card');
+      card.id='camera-gear-test';
+      card.setConfig({device:'camera',entity:id});
+      card.hass=root.hass;
+      root.append(card);
     },entityId);
-    await emit({entityId});
+    const camera=page.locator('#camera-gear-test');
+    await camera.getByRole('button',{name:'查看录像与设备详情'}).click();
+    assert.equal(await camera.getByLabel('分辨率').count(),0);
     await dialog.locator('.camera-preview').waitFor();
+    assert.equal(await dialog.getByLabel('分辨率',{exact:true}).inputValue(),'integration');
     assert.equal(await dialog.locator('.extra-entity-controls').isVisible(),false);
     assert.equal(await dialog.locator('.camera-preview .status').innerText(),'待机');
     assert.equal(await dialog.getByText('待机',{exact:true}).filter({visible:true}).count(),1);
@@ -252,7 +266,7 @@ try{
     assert.equal(await dialog.locator('.extra-entity-controls').isVisible(),false);
     assert.equal(await native.count(),0);
     await close();
-    await page.evaluate(()=>{window.softHomeMoreInfoConfig={};});
+    await page.evaluate(()=>{document.querySelector('#camera-gear-test').remove();window.softHomeMoreInfoConfig={};});
   });
   await check('the settings/entity-list entry is replaced by the same global handler',async()=>{
     await page.locator('[data-page=settings]').click();await open('climate.ac','[data-content=settings]');
@@ -528,12 +542,6 @@ try{
     await open('climate.ac');await page.goBack();await dialog.locator('dialog[open]').waitFor({state:'hidden'});
     await open('climate.ac');await emit({entityId:null});await page.waitForFunction(()=>!history.state?.dialog);
     assert.equal(await dialog.locator('dialog[open]').count(),0);
-  });
-  await check('loading the add-on first leaves registration to the dashboard card',async()=>{
-    const registrations=()=>page.evaluate(()=>['soft-home-card','soft-home-card-editor','soft-home-picker'].map(tag=>!!customElements.get(tag)));
-    assert.deepEqual(await registrations(),[false,false,false]);
-    await page.addScriptTag({url:`http://127.0.0.1:${port}/dist/soft-home-card.js`});
-    assert.deepEqual(await registrations(),[true,true,true]);
   });
   await check('loading the add-on twice is idempotent and disabling restores native routing',async()=>{
     await page.addScriptTag({url:`http://127.0.0.1:${port}/dist/soft-home-more-info.js?again=1`});

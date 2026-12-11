@@ -156,6 +156,20 @@ export const DEVICE_CSS=`
 .camera-frame{aspect-ratio:16/9}
 .camera-resolution{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;font-size:13px}
 .camera-resolution select{min-width:0;max-width:100%;min-height:38px;padding:4px 9px;border:1px solid var(--soft-line);border-radius:9px;background:var(--soft-bg);color:inherit;font:inherit}
+.camera-settings-dialog{
+  --dialog-block-gap:16px;--dialog-inline-gap:12px;--accent:var(--soft-blue);
+  ${DIALOG_VIEWPORT_CSS}
+  width:360px;padding:16px;overflow:auto;border:1px solid var(--soft-line);border-radius:20px;
+  background:var(--soft-bg);color:var(--soft-text);color-scheme:light;
+}
+:host([dark]) .camera-settings-dialog{color-scheme:dark}
+.camera-settings-dialog::backdrop{background:#101c30aa}
+.camera-settings-dialog header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.camera-settings-dialog h2{margin:0;font-size:18px}
+.camera-settings-dialog header button{font-size:22px;box-shadow:none;background:transparent}
+.camera-settings-dialog select{min-height:44px;background:var(--soft-panel)}
+.camera-settings-dialog [role="status"]{color:var(--soft-muted);font-size:12px}
+.camera-entity-details{display:block;margin:16px 0 0 auto;color:var(--soft-blue)}
 .camera-controls{
   margin-top:8px;padding:3px 5px;border:1px solid var(--soft-line);
   background:var(--soft-bg);border-radius:13px;

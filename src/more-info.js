@@ -364,15 +364,15 @@ if(!window[addonKey]){
     if(typeof globalThis.HTMLDialogElement?.prototype.showModal!=='function')return;
     const source=path.find(node=>node?.localName==='soft-home-card')?._config||{};
     const route=moreInfoRoute(root.hass,event.detail,source,window.softHomeMoreInfoConfig||{});
-    if(!route)return;
+    if(!route||event.type==='soft-home-camera-settings'&&(!route.rich||route.config.device!=='camera'))return;
     const openEvent=new CustomEvent('show-dialog',{detail:{dialogTag:'soft-home-more-info-dialog',dialogImport:()=>Promise.resolve(),dialogParams:{entityId:event.detail.entityId,...route},addHistory:true},bubbles:true,composed:true});
     root.dispatchEvent(openEvent);
     event.preventDefault();event.stopImmediatePropagation();
   };
   const api={
     get enabled(){return enabled;},
-    enable(){if(!enabled){window.addEventListener('hass-more-info',handle,true);enabled=true;}},
-    disable(){if(enabled){window.removeEventListener('hass-more-info',handle,true);enabled=false;}document.querySelector('home-assistant')?.shadowRoot?.querySelector('soft-home-more-info-dialog')?.closeDialog();},
+    enable(){if(!enabled){window.addEventListener('hass-more-info',handle,true);window.addEventListener('soft-home-camera-settings',handle,true);enabled=true;}},
+    disable(){if(enabled){window.removeEventListener('hass-more-info',handle,true);window.removeEventListener('soft-home-camera-settings',handle,true);enabled=false;}document.querySelector('home-assistant')?.shadowRoot?.querySelector('soft-home-more-info-dialog')?.closeDialog();},
     open(entityId){document.querySelector('home-assistant')?.dispatchEvent(new CustomEvent('hass-more-info',{detail:{entityId},bubbles:true,composed:true}));},
   };
   window[addonKey]=api;window.softHomeMoreInfo=api;api.enable();

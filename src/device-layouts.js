@@ -138,7 +138,7 @@ export function deviceLayout(card,v,art,extras,orviboDeviceId){
     const live=card._live&&v.online,liveLabel=live?'暂停实时画面':'播放实时画面';
     const picture=!live&&v.online?devicePicture(hass,c.entity):'',ptz=live?d.groups('ptz'):[];
     const cameraSettings=tiles(d.groups('settings'));
-    const resolution=cameraStreamResolution(hass,c);
+    const resolution=detail?cameraStreamResolution(hass,c):null;
     const preview=live?'<div data-stream-host><slot name="camera-stream"></slot></div>':picture?
       `<img data-device-picture src="${E(picture)}" alt="${E(v.name)}预览">`:
       '<span class="media-unavailable">画面暂不可用</span>';
